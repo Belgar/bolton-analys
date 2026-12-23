@@ -30,6 +30,9 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **2.1** — kontaktpunkterna tvingas ligga på modellen (mask) och nära
+  tandradens mittband; bågellipsen krymps mot tandraden i stället för
+  modellbasens ytterkant, så punkterna inte hamnar utanför tänderna.
 - **2.0** — presentation exakt som klinisk annotation: två punkter per tand
   (distal + mesial) i tandens färg med rak linje emellan, linjerna binds
   inte ihop mellan tänderna.

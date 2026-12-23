@@ -475,7 +475,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         for (int flip = 0; flip < 1; flip++) {
             double cy = frontUp ? y0 + (y1 - y0) * 0.62 : y1 - (y1 - y0) * 0.62;
             double ry = Math.abs(cy - (frontUp ? y0 : y1));
-            double[] res = dpArch(j, gray, w, h, cx, cy, rx, ry, frontUp, sc, src);
+            double[] res = dpArch(j, gray, mask, w, h, cx, cy, rx * 0.94, ry * 0.96, frontUp, sc, src);
             if (res != null && res[0] > bestScore) {
                 bestScore = res[0]; bestPx = j.px.clone();
                 bestPts = new float[12][];
@@ -490,7 +490,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
     }
 
     // DP längs tandbågen. Returnerar {poäng} och fyller j.px/j.pts, eller null.
-    double[] dpArch(Jaw j, double[] gray, int w, int h, double cx, double cy,
+    double[] dpArch(Jaw j, double[] gray, boolean[] mask, int w, int h, double cx, double cy,
                     double rx, double ry, boolean frontUp, float sc, Bitmap src) {
         // Lokal mörkhet via integralbild (boxblur radie 6)
         double[] integ = new double[(w+1)*(h+1)];
@@ -503,10 +503,10 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         double[] ev = new double[N];
         for (int i = 0; i < N; i++) {
             double t = Math.toRadians(t0 + i * dt), sum = 0; int m = 0;
-            for (double s = 0.76; s <= 0.97; s += 0.04) {
+            for (double s = 0.72; s <= 0.95; s += 0.04) {
                 int x = (int) Math.round(cx + rx * s * Math.cos(t));
                 int y = (int) Math.round(cy + ry * s * Math.sin(t));
-                if (x < 7 || x >= w-7 || y < 7 || y >= h-7) continue;
+                if (x < 7 || x >= w-7 || y < 7 || y >= h-7 || !mask[y*w+x]) continue;
                 double blur = (integ[(y+7)*(w+1)+x+7] - integ[(y-6)*(w+1)+x+7]
                              - integ[(y+7)*(w+1)+x-6] + integ[(y-6)*(w+1)+x-6]) / 169.0;
                 sum += Math.max(0, blur - gray[y*w+x]); m++;
@@ -559,14 +559,15 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         for (int i = 0; i < 13; i++) {
             double tDeg = t0 + bounds[i+1] * dt;
             double bestDark = -1, bestS = 0.86;
-            for (double ss = 0.70; ss <= 1.001; ss += 0.02) {
+            for (double ss = 0.66; ss <= 0.961; ss += 0.02) {
                 double t = Math.toRadians(tDeg);
                 int x = (int)Math.round(cx + rx*ss*Math.cos(t));
                 int y = (int)Math.round(cy + ry*ss*Math.sin(t));
-                if (x < 7 || x >= w-7 || y < 7 || y >= h-7) continue;
+                if (x < 7 || x >= w-7 || y < 7 || y >= h-7 || !mask[y*w+x]) continue;
                 double blur = (integ[(y+7)*(w+1)+x+7] - integ[(y-6)*(w+1)+x+7]
                              - integ[(y+7)*(w+1)+x-6] + integ[(y-6)*(w+1)+x-6]) / 169.0;
-                double dark = Math.max(0, blur - gray[y*w+x]);
+                // Fåra på modellen, med straff för punkter långt från tandradens mittband
+                double dark = Math.max(0, blur - gray[y*w+x]) - Math.abs(ss - 0.84) * 60;
                 if (dark > bestDark) { bestDark = dark; bestS = ss; }
             }
             cpS[i] = bestS;
