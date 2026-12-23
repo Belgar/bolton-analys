@@ -30,6 +30,9 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.6** — varje tand mäts och presenteras för sig: mätlinjen ritas med
+  avbrott vid kontaktpunkterna, ingen sammanhängande båge 16–26, eftersom
+  tänderna ofta står oregelbundet i bågen.
 - **1.5** — tandbredden mäts som båglängd längs en spline genom
   kontaktpunkterna, från mest distala till mest mesiala ytan, så bågformen
   kan vara ellips, parabel eller oregelbunden. Resultatet visar bilden med

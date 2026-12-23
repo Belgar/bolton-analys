@@ -752,11 +752,16 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
                 float x1 = r.left + p[0]*r.width(), y1 = r.top + p[1]*r.height();
                 float x2 = r.left + p[2]*r.width(), y2 = r.top + p[3]*r.height();
                 if (jaw.arc[i] != null) {
+                    // Varje tand ritas för sig med avbrott vid kontaktpunkterna —
+                    // ingen sammanhängande båge 16-26, tänderna är oregelbundna
+                    // och mäts/presenteras tand för tand.
                     android.graphics.Path path = new android.graphics.Path();
-                    for (int k = 0; k < jaw.arc[i].length; k++) {
+                    int n = jaw.arc[i].length;
+                    int k0 = (int)(n * 0.10), k1 = (int)(n * 0.90);
+                    for (int k = k0; k <= k1; k++) {
                         float x = r.left + jaw.arc[i][k][0]*r.width();
                         float y = r.top + jaw.arc[i][k][1]*r.height();
-                        if (k == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                        if (k == k0) path.moveTo(x, y); else path.lineTo(x, y);
                     }
                     c.drawPath(path, lp);
                 } else c.drawLine(x1, y1, x2, y2, lp);
