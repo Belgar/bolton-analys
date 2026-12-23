@@ -543,6 +543,19 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
             j.arc[tooth] = line;
             j.pts[tooth] = new float[]{line[0][0], line[0][1], line[SEG][0], line[SEG][1]};
         }
+        // Kvadrantplacering: DP-serien börjar på bildens vänstra sida.
+        // Överkäke med fronten uppåt: vänster = kvadrant 1 (16 först) ✓.
+        // Underkäke med fronten uppåt: vänster = kvadrant 3, så serien vänds
+        // så att kvadrant 4 hamnar på bildens högra sida och referenserna
+        // (41/46) appliceras på rätt tänder. Motsvarande för fronten nedåt.
+        if (j.upper != frontUp) {
+            double[] px2 = new double[12]; float[][] pts2 = new float[12][];
+            float[][][] arc2 = new float[12][][];
+            for (int i = 0; i < 12; i++) {
+                px2[i] = j.px[11-i]; pts2[i] = j.pts[11-i]; arc2[i] = j.arc[11-i];
+            }
+            j.px = px2; j.pts = pts2; j.arc = arc2;
+        }
         return new double[]{bestEnd};
     }
 

@@ -30,6 +30,11 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.7** — kvadrantfix för underkäken: med fronten uppåt i bilden ligger
+  kvadrant 3 till vänster, så tandserien vänds så kvadrant 4 hamnar på
+  bildens högra sida och referensbredderna (41/46) appliceras på rätt
+  tänder (tidigare speglat, vilket förvrängde skalningen). Mest posteriora
+  mätpunkten är distalt på 36/46.
 - **1.6** — varje tand mäts och presenteras för sig: mätlinjen ritas med
   avbrott vid kontaktpunkterna, ingen sammanhängande båge 16–26, eftersom
   tänderna ofta står oregelbundet i bågen.
