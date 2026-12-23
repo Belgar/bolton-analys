@@ -30,6 +30,11 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.1** — kameran fixad (paketsynlighet för kameraintent på Android 11+) och
+  automatisk tandmätning från bilden: ljusa tandpixlar segmenteras i 12
+  komponenter, en cirkel anpassas till tandcentroiderna och varje tands
+  vinkelutbredning ger pixelbredden, som skalas med referensbredderna.
+  Manuell markering finns kvar som granskning/justering och reservväg.
 - **1.0** — första versionen: bilduppladdning/kamera, automatisk käkgissning med
   bekräftelse, kalibrering mot framtand + 6:a, manuell markering av tandbredder,
   delresultat per käke och full Bolton-analys.

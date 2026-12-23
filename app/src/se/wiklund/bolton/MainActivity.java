@@ -183,8 +183,10 @@ public class MainActivity extends Activity {
         pendingKnown = knownJaw;
         if (camera) {
             Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            if (i.resolveActivity(getPackageManager()) != null) startActivityForResult(i, REQ_CAMERA);
-            else Toast.makeText(this, "Ingen kameraapp hittades", Toast.LENGTH_LONG).show();
+            try { startActivityForResult(i, REQ_CAMERA); }
+            catch (Exception e) {
+                Toast.makeText(this, "Ingen kameraapp hittades", Toast.LENGTH_LONG).show();
+            }
         } else {
             Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
             i.setType("image/*");
@@ -282,6 +284,9 @@ public class MainActivity extends Activity {
         refMolarField = numField("6:a " + molFdi + " bredd (mm)", j.refMolarMm);
         root.addView(refIncField);
         root.addView(refMolarField);
+        root.addView(btn("🤖 Mät tänderna automatiskt från bilden", v -> autoMeasure()));
+        root.addView(tv("Automatisk mätning kräver att referensbredderna ovan är ifyllda. "
+            + "Resultatet kan granskas och justeras manuellt efteråt.", 13, false));
 
         status = tv("", 16, true);
         root.addView(status);
@@ -346,6 +351,162 @@ public class MainActivity extends Activity {
         }
         updateStatus();
         if (measureView != null) measureView.invalidate();
+    }
+
+    /**
+     * Automatisk tandmätning från bilden.
+     * Metod: segmentera ljusa tandpixlar och dela upp dem i sammanhängande
+     * komponenter (en per tand, åtskilda av de mörka approximala gränserna).
+     * En cirkel anpassas till tandcentroiderna; varje tands vinkelutbredning
+     * runt cirkelcentrum × radien ger pixelbredden. Mm-skalan kommer sedan
+     * från de kända referensbredderna (framtand + 6:a).
+     * Returnerar true om exakt 12 tänder hittades.
+     */
+    boolean segmentTeeth(Jaw j) {
+        Bitmap src = j.image;
+        int maxDim = 700;
+        float sc = Math.min(1f, (float) maxDim / Math.max(src.getWidth(), src.getHeight()));
+        int w = Math.max(1, Math.round(src.getWidth() * sc));
+        int h = Math.max(1, Math.round(src.getHeight() * sc));
+        Bitmap bmp = Bitmap.createScaledBitmap(src, w, h, true);
+        int[] pix = new int[w * h];
+        bmp.getPixels(pix, 0, w, 0, 0, w, h);
+
+        boolean[] mask = new boolean[w * h];
+        int n = 0;
+        for (int i = 0; i < w * h; i++) {
+            int c = pix[i];
+            int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+            int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
+            if (mx > 150 && mx - mn < 75) { mask[i] = true; n++; }
+        }
+        if (n < 500) return false;
+
+        // Sammanhängande komponenter (iterativ flood fill)
+        int[] label = new int[w * h];
+        java.util.Arrays.fill(label, -1);
+        java.util.List<java.util.List<Integer>> comps = new java.util.ArrayList<>();
+        int[] stack = new int[w * h];
+        for (int i = 0; i < w * h; i++) {
+            if (!mask[i] || label[i] >= 0) continue;
+            java.util.List<Integer> comp = new java.util.ArrayList<>();
+            int sp = 0; stack[sp++] = i; label[i] = comps.size();
+            while (sp > 0) {
+                int cur = stack[--sp];
+                comp.add(cur);
+                int x = cur % w, y = cur / w;
+                int[][] nb = {{x+1,y},{x-1,y},{x,y+1},{x,y-1}};
+                for (int[] q : nb) {
+                    if (q[0] < 0 || q[0] >= w || q[1] < 0 || q[1] >= h) continue;
+                    int ni = q[1] * w + q[0];
+                    if (mask[ni] && label[ni] < 0) { label[ni] = comps.size(); stack[sp++] = ni; }
+                }
+            }
+            comps.add(comp);
+        }
+        // Behåll de 12 största komponenterna (tänderna); småfläckar filtreras bort
+        comps.sort((a, b) -> b.size() - a.size());
+        if (comps.size() < 12) return false;
+        if (comps.get(11).size() < n * 0.01) return false; // 12:e för liten = ej tand
+        comps = new java.util.ArrayList<>(comps.subList(0, 12));
+
+        double[][] cent = new double[12][2];
+        for (int i = 0; i < 12; i++) {
+            long sx = 0, sy = 0;
+            for (int p : comps.get(i)) { sx += p % w; sy += p / w; }
+            cent[i][0] = (double) sx / comps.get(i).size();
+            cent[i][1] = (double) sy / comps.get(i).size();
+        }
+        // Algebraisk cirkelanpassning till centroiderna (minsta kvadrat)
+        double[][] A = new double[3][3]; double[] bv = new double[3];
+        for (int i = 0; i < 12; i++) {
+            double[] row = {2 * cent[i][0], 2 * cent[i][1], 1};
+            double rhs = cent[i][0]*cent[i][0] + cent[i][1]*cent[i][1];
+            for (int a = 0; a < 3; a++) {
+                bv[a] += row[a] * rhs;
+                for (int b = 0; b < 3; b++) A[a][b] += row[a] * row[b];
+            }
+        }
+        double[] sol = solve3(A, bv);
+        if (sol == null) return false;
+        double cx = sol[0], cy = sol[1];
+        double R = Math.sqrt(Math.max(1, sol[2] + cx*cx + cy*cy));
+
+        // Sortera tänderna vinkelmässigt och rotera så att serien börjar
+        // efter det största vinkelgapet (tandbågens öppning = vid molarerna)
+        Integer[] order = new Integer[12];
+        for (int i = 0; i < 12; i++) order[i] = i;
+        java.util.Arrays.sort(order, (a, b) -> Double.compare(
+            Math.atan2(cent[a][1]-cy, cent[a][0]-cx),
+            Math.atan2(cent[b][1]-cy, cent[b][0]-cx)));
+        int gapIdx = 0; double gapMax = -1;
+        for (int i = 0; i < 12; i++) {
+            double a1 = Math.atan2(cent[order[i]][1]-cy, cent[order[i]][0]-cx);
+            double a2 = Math.atan2(cent[order[(i+1)%12]][1]-cy, cent[order[(i+1)%12]][0]-cx);
+            double gap = a2 - a1; if (gap < 0) gap += 2 * Math.PI;
+            if (gap > gapMax) { gapMax = gap; gapIdx = i; }
+        }
+        for (int t = 0; t < 12; t++) {
+            int ci = order[(gapIdx + 1 + t) % 12];
+            double ca = Math.atan2(cent[ci][1]-cy, cent[ci][0]-cx);
+            double aMin = 1e9, aMax = -1e9;
+            for (int p : comps.get(ci)) {
+                double a = Math.atan2(p / w - cy, p % w - cx);
+                double d = a - ca;
+                while (d > Math.PI) d -= 2 * Math.PI;
+                while (d < -Math.PI) d += 2 * Math.PI;
+                aMin = Math.min(aMin, d); aMax = Math.max(aMax, d);
+            }
+            j.px[t] = (aMax - aMin) * R / sc; // båglängd i originalbildens pixlar
+            double a1 = ca + aMin, a2 = ca + aMax;
+            j.pts[t] = new float[]{
+                (float) ((cx + R * Math.cos(a1)) / sc / src.getWidth()),
+                (float) ((cy + R * Math.sin(a1)) / sc / src.getHeight()),
+                (float) ((cx + R * Math.cos(a2)) / sc / src.getWidth()),
+                (float) ((cy + R * Math.sin(a2)) / sc / src.getHeight())};
+        }
+        return true;
+    }
+
+    double[] solve3(double[][] A, double[] b) {
+        double[][] m = new double[3][4];
+        for (int i = 0; i < 3; i++) { System.arraycopy(A[i], 0, m[i], 0, 3); m[i][3] = b[i]; }
+        for (int col = 0; col < 3; col++) {
+            int piv = col;
+            for (int r = col + 1; r < 3; r++)
+                if (Math.abs(m[r][col]) > Math.abs(m[piv][col])) piv = r;
+            if (Math.abs(m[piv][col]) < 1e-9) return null;
+            double[] tmp = m[col]; m[col] = m[piv]; m[piv] = tmp;
+            for (int r = 0; r < 3; r++) {
+                if (r == col) continue;
+                double f = m[r][col] / m[col][col];
+                for (int k = col; k < 4; k++) m[r][k] -= f * m[col][k];
+            }
+        }
+        return new double[]{m[0][3]/m[0][0], m[1][3]/m[1][1], m[2][3]/m[2][2]};
+    }
+
+    void autoMeasure() {
+        current.refIncisorMm = parseNum(refIncField);
+        current.refMolarMm = parseNum(refMolarField);
+        if (current.refIncisorMm <= 0 || current.refMolarMm <= 0) {
+            Toast.makeText(this, "Fyll i bredd för framtand och 6:a först", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Mäter tänderna från bilden…", Toast.LENGTH_SHORT).show();
+        boolean ok;
+        try { ok = segmentTeeth(current); } catch (Exception e) { ok = false; }
+        if (!ok) {
+            Toast.makeText(this, "Kunde inte hitta 12 tänder automatiskt — markera manuellt nedan, "
+                + "eller ta en ny bild rakt ovanifrån med hela tandbågen synlig",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+        measureIdx = 11; tapX = tapY = -1;
+        updateStatus();
+        if (measureView != null) measureView.invalidate();
+        Toast.makeText(this, "12 tänder uppmätta automatiskt — granska linjerna och tryck Klar, "
+            + "eller markera om en tand manuellt", Toast.LENGTH_LONG).show();
     }
 
     void finishJaw() {
