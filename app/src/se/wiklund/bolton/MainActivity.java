@@ -45,6 +45,8 @@ public class MainActivity extends Activity {
         int[] teeth;                 // FDI i mätordning
         double[] px = new double[12]; // uppmätt pixelbredd per tand, 0 = ej mätt
         float[][] pts = new float[12][4]; // x1,y1,x2,y2 i bildkoordinater (0..1)
+        float[][][] arc = new float[12][][]; // mätlinje per tand (distal->mesial) längs tandytan
+        double[] overrideMm = new double[12]; // manuellt ändrad bredd, 0 = automatisk
         double refIncisorMm = 0;     // känd bredd framtand (11 resp. 41)
         double refMolarMm = 0;       // känd bredd 6:a (16 resp. 46)
         boolean done = false;
@@ -65,6 +67,7 @@ public class MainActivity extends Activity {
             return sMolar + (sInc - sMolar) * t;
         }
         double widthMm(int i) {
+            if (overrideMm[i] > 0) return overrideMm[i];
             if (i == 0) return refMolarMm;
             if (i == 5) return refIncisorMm;
             return px[i] * scaleAt(i);
@@ -430,7 +433,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         double cx = (x0 + x1) / 2.0, rx = (x1 - x0) / 2.0;
         // Fronten antas uppåt i bilden för överkäke, nedåt för underkäke;
         // båda orienteringarna provas och bästa fårevidens vinner.
-        double bestScore = -1e18; double[] bestPx = null; float[][] bestPts = null;
+        double bestScore = -1e18; double[] bestPx = null; float[][] bestPts = null; float[][][] bestArc = null;
         for (int flip = 0; flip < 2; flip++) {
             boolean frontUp = (j.upper != (flip == 1));
             double cy = frontUp ? y0 + (y1 - y0) * 0.62 : y1 - (y1 - y0) * 0.62;
@@ -440,10 +443,11 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
                 bestScore = res[0]; bestPx = j.px.clone();
                 bestPts = new float[12][];
                 for (int i = 0; i < 12; i++) bestPts[i] = j.pts[i] == null ? null : j.pts[i].clone();
+                bestArc = j.arc;
             }
         }
         if (bestPx == null) return false;
-        j.px = bestPx; j.pts = bestPts;
+        j.px = bestPx; j.pts = bestPts; j.arc = bestArc;
         return true;
     }
 
@@ -508,23 +512,36 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         if (bestEnd <= -1e17) return null;
         int[] bounds = new int[15]; bounds[14] = end;
         for (int k = 14; k >= 1; k--) bounds[k-1] = par[k][bounds[k]];
-        // Båglängd per tand (mittersta 12) längs ellipsen vid s=0,86
+        // Kontaktpunkter (13 st för de mittersta 12 tänderna) på bågen.
+        // Tandbredden mäts som båglängd längs en Catmull-Rom-spline genom
+        // kontaktpunkterna — från tandens mest distala till mest mesiala yta,
+        // följandes den verkliga bågformen (ellips, parabel eller oregelbunden),
+        // inte som rak linje eller ellipsbåge.
+        double[][] cp = new double[13][2];
+        for (int i = 0; i < 13; i++) {
+            double t = Math.toRadians(t0 + bounds[i+1] * dt);
+            cp[i][0] = cx + rx * 0.86 * Math.cos(t);
+            cp[i][1] = cy + ry * 0.86 * Math.sin(t);
+        }
         for (int tooth = 0; tooth < 12; tooth++) {
-            int a = bounds[tooth+1], b = bounds[tooth+2];
-            double len = 0; double pxPrev = 0, pyPrev = 0;
-            for (int i = a; i <= b; i++) {
-                double t = Math.toRadians(t0 + i * dt);
-                double x = cx + rx * 0.86 * Math.cos(t), y = cy + ry * 0.86 * Math.sin(t);
-                if (i > a) len += Math.hypot(x - pxPrev, y - pyPrev);
-                pxPrev = x; pyPrev = y;
+            double[] p0 = cp[Math.max(0, tooth-1)], p1 = cp[tooth],
+                     p2 = cp[tooth+1], p3 = cp[Math.min(12, tooth+2)];
+            int SEG = 24; float[][] line = new float[SEG+1][2];
+            double len = 0, lx = 0, ly = 0;
+            for (int k = 0; k <= SEG; k++) {
+                double u = (double) k / SEG, u2 = u*u, u3 = u2*u;
+                double x = 0.5*((2*p1[0]) + (-p0[0]+p2[0])*u
+                    + (2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*u2 + (-p0[0]+3*p1[0]-3*p2[0]+p3[0])*u3);
+                double y = 0.5*((2*p1[1]) + (-p0[1]+p2[1])*u
+                    + (2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*u2 + (-p0[1]+3*p1[1]-3*p2[1]+p3[1])*u3);
+                if (k > 0) len += Math.hypot(x-lx, y-ly);
+                lx = x; ly = y;
+                line[k][0] = (float)(x / sc / src.getWidth());
+                line[k][1] = (float)(y / sc / src.getHeight());
             }
             j.px[tooth] = len / sc;
-            double ta = Math.toRadians(t0 + a * dt), tb = Math.toRadians(t0 + b * dt);
-            j.pts[tooth] = new float[]{
-                (float)((cx + rx*0.86*Math.cos(ta)) / sc / src.getWidth()),
-                (float)((cy + ry*0.86*Math.sin(ta)) / sc / src.getHeight()),
-                (float)((cx + rx*0.86*Math.cos(tb)) / sc / src.getWidth()),
-                (float)((cy + ry*0.86*Math.sin(tb)) / sc / src.getHeight())};
+            j.arc[tooth] = line;
+            j.pts[tooth] = new float[]{line[0][0], line[0][1], line[SEG][0], line[SEG][1]};
         }
         return new double[]{bestEnd};
     }
@@ -637,10 +654,13 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
                 cell.setPadding(4, 8, 4, 8);
                 cell.setBackgroundColor(i >= 3 && i <= 8 ? 0xFFDCEBDC : 0xFFFFFFFF);
                 cell.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                final int ti = i;
+                cell.setOnClickListener(v -> editWidth(j, ti));
                 row.addView(cell);
             }
             box.addView(row);
         }
+        box.addView(tv("Tryck på en tandbredd för att ändra den manuellt.", 13, false));
         box.addView(tv("Σ 3–3 (anterior): " + fmt(j.sumAnterior()) + " mm    Σ 6–6 (total): "
             + fmt(j.sumTotal()) + " mm", 16, true));
         return box;
@@ -659,6 +679,22 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
             + " mm · Norm " + fmt(ideal) + " ± " + fmt(sd) + " %", 15, false));
         box.addView(tv(excessText(mand, max, ideal / 100.0, ratio, ideal, sd), 15, false));
         return box;
+    }
+
+    void editWidth(Jaw j, int i) {
+        EditText field = numField("Tand " + j.teeth[i] + " bredd (mm)", j.widthMm(i));
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Ändra tandbredd " + j.teeth[i])
+            .setMessage("Automatiskt uppmätt: " + fmt(j.px[i] * j.scaleAt(i)) + " mm. "
+                + "Ange ny bredd, eller lämna tomt för att återgå till automatisk.")
+            .setView(field)
+            .setPositiveButton("Spara", (d, w) -> {
+                double v = parseNum(field);
+                j.overrideMm[i] = v > 0 ? v : 0;
+                if (upper.complete() && lower.complete()) showResult(); else showInterim(j);
+            })
+            .setNegativeButton("Avbryt", null)
+            .show();
     }
 
     String excessText(double mand, double max, double idealRatio,
@@ -706,12 +742,24 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
             if (jaw.image == null) return;
             RectF r = imgRect();
             c.drawBitmap(jaw.image, null, r, null);
+            int[] colors = {0xFF1565C0,0xFFC62828,0xFFF9A825,0xFF2E7D32,0xFF6A1B9A,0xFF00838F};
             for (int i = 0; i < 12; i++) {
                 if (jaw.px[i] <= 0) continue;
+                Paint lp = new Paint(); lp.setColor(colors[i % colors.length]);
+                lp.setStrokeWidth(7); lp.setStyle(Paint.Style.STROKE);
+                lp.setStrokeCap(Paint.Cap.ROUND); lp.setAntiAlias(true);
                 float[] p = jaw.pts[i];
                 float x1 = r.left + p[0]*r.width(), y1 = r.top + p[1]*r.height();
                 float x2 = r.left + p[2]*r.width(), y2 = r.top + p[3]*r.height();
-                c.drawLine(x1, y1, x2, y2, line);
+                if (jaw.arc[i] != null) {
+                    android.graphics.Path path = new android.graphics.Path();
+                    for (int k = 0; k < jaw.arc[i].length; k++) {
+                        float x = r.left + jaw.arc[i][k][0]*r.width();
+                        float y = r.top + jaw.arc[i][k][1]*r.height();
+                        if (k == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                    }
+                    c.drawPath(path, lp);
+                } else c.drawLine(x1, y1, x2, y2, lp);
                 c.drawCircle(x1, y1, 8, dot); c.drawCircle(x2, y2, 8, dot);
                 c.drawText(String.valueOf(jaw.teeth[i]), (x1+x2)/2 - 18, (y1+y2)/2 - 12, txt);
             }

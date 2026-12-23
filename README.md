@@ -30,6 +30,11 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.5** — tandbredden mäts som båglängd längs en spline genom
+  kontaktpunkterna, från mest distala till mest mesiala ytan, så bågformen
+  kan vara ellips, parabel eller oregelbunden. Resultatet visar bilden med
+  färgad mätlinje per tand (som klinisk annotation), och varje presenterad
+  bredd kan tryckas på och ändras manuellt; summor/kvoter räknas om direkt.
 - **1.4** — omgjord tanddetektion efter test på verklig 3D-printad modell:
   enfärgade modeller har inga färggränser mellan tänderna, så i stället
   segmenteras modellen mot bakgrunden, stativet skärs bort, en ellips
