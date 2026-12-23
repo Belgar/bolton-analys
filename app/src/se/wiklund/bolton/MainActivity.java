@@ -130,7 +130,7 @@ public class MainActivity extends Activity {
     // ---------- Hemskärm ----------
     void showHome() {
         root.removeAllViews();
-        root.addView(tv("Bolton Analys", 26, true));
+        root.addView(tv("Bolton analys", 28, true));
         root.addView(tv("Fotografera eller ladda upp en bild av tandbågen/modellen från ocklusalplanet. "
             + "Appen gissar vilken käke det är, du bekräftar, anger verklig bredd på en framtand och en 6:a, "
             + "och markerar sedan varje tands mesial- och distalyta med två tryck.", 15, false));
@@ -233,21 +233,29 @@ public class MainActivity extends Activity {
      * respektive nedre halvan. Gissningen ska alltid bekräftas av användaren.
      */
     boolean guessUpperJaw(Bitmap bmp) {
+        // Överkäke: gommen fyller bågens insida (modellen är massiv i mitten).
+        // Underkäke: insidan är ihålig (bakgrund syns innanför tandbågen).
         int w = bmp.getWidth(), h = bmp.getHeight();
-        int step = Math.max(1, Math.min(w,h)/120);
-        double topBright = 0, botBright = 0, topPink = 0;
-        for (int y = 0; y < h; y += step) {
-            for (int x = 0; x < w; x += step) {
-                int c = bmp.getPixel(x, y);
-                int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
-                boolean bright = r > 170 && g > 160 && b > 140;      // tand/emalj
-                boolean pink = r > 130 && r > g + 25 && r > b + 20;  // gom/slemhinna
-                if (bright) { if (y < h/2) topBright++; else botBright++; }
-                if (pink && y < h/2 && x > w/4 && x < 3*w/4) topPink++;
-            }
+        int step = Math.max(1, Math.min(w,h)/200);
+        // Modellmask: ljus och omättad
+        int x0=w,x1=0,y0=h,y1=0;
+        for (int y=0;y<h;y+=step) for (int x=0;x<w;x+=step) {
+            int c=bmp.getPixel(x,y); int r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+            int mx=Math.max(r,Math.max(g,b)), mn=Math.min(r,Math.min(g,b));
+            if (mx>110 && mx-mn<55) { x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y); }
         }
-        // Fronttänder (mest emalj i en rad) uppåt + gom i övre mitten => överkäke
-        return topBright >= botBright || topPink > 20;
+        if (x1<=x0||y1<=y0) return true;
+        int cx=(x0+x1)/2, cy=y0+(y1-y0)*55/100;
+        int rx=(x1-x0)/2, ry=(y1-y0)/2;
+        int filled=0,total=0;
+        for (int y=y0;y<y1;y+=step) for (int x=x0;x<x1;x+=step) {
+            double dx=(x-cx)/(rx*0.55), dy=(y-cy)/(ry*0.55);
+            if (dx*dx+dy*dy>1) continue;
+            int c=bmp.getPixel(x,y); int r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+            int mx=Math.max(r,Math.max(g,b)), mn=Math.min(r,Math.min(g,b));
+            total++; if (mx>110 && mx-mn<55) filled++;
+        }
+        return total>0 && (double)filled/total > 0.55;
     }
 
     void showConfirmJaw(Jaw j, boolean guessed) {
@@ -431,11 +439,18 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         }
         if (x1 - x0 < 80 || y1 - y0 < 80) return false;
         double cx = (x0 + x1) / 2.0, rx = (x1 - x0) / 2.0;
-        // Fronten antas uppåt i bilden för överkäke, nedåt för underkäke;
-        // båda orienteringarna provas och bästa fårevidens vinner.
+        // Fronten är motsatt stativet/bågens öppning: skars stativet bort
+        // nedtill är fronten uppåt. Annars avgör maskens avsmalning.
+        boolean frontUp;
+        if (cut < h) frontUp = true;
+        else {
+            int topW = 0, botW = 0;
+            for (int y = y0; y < y0 + (y1-y0)/4; y++) topW += rowW[y];
+            for (int y = y1 - (y1-y0)/4; y < y1; y++) botW += rowW[y];
+            frontUp = topW < botW; // fronten är smalare än molarpartiet
+        }
         double bestScore = -1e18; double[] bestPx = null; float[][] bestPts = null; float[][][] bestArc = null;
-        for (int flip = 0; flip < 2; flip++) {
-            boolean frontUp = (j.upper != (flip == 1));
+        for (int flip = 0; flip < 1; flip++) {
             double cy = frontUp ? y0 + (y1 - y0) * 0.62 : y1 - (y1 - y0) * 0.62;
             double ry = Math.abs(cy - (frontUp ? y0 : y1));
             double[] res = dpArch(j, gray, w, h, cx, cy, rx, ry, frontUp, sc, src);
@@ -487,7 +502,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         System.arraycopy(base, 0, prior, 1, 12);
         double ps = 0; for (double v : prior) ps += v;
         for (int i = 0; i < 14; i++) prior[i] /= ps;
-        double lam = 260.0;
+        double lam = 120.0;
         double[][] dp = new double[15][N]; int[][] par = new int[15][N];
         for (int k = 0; k < 15; k++) java.util.Arrays.fill(dp[k], -1e18);
         java.util.Arrays.fill(dp[0], 0);
@@ -501,7 +516,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
                     if (dp[k-1][jj] <= -1e17) continue;
                     double width = i - jj;
                     double score = dp[k-1][jj] - lam * Math.pow((width - exp) / exp, 2)
-                                 + (k > 1 ? evs[jj] * 3 : 0);
+                                 + (k > 1 ? evs[jj] * 6 : 0);
                     if (score > best) { best = score; bj = jj; }
                 }
                 dp[k][i] = best; par[k][i] = bj;
@@ -512,32 +527,71 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         if (bestEnd <= -1e17) return null;
         int[] bounds = new int[15]; bounds[14] = end;
         for (int k = 14; k >= 1; k--) bounds[k-1] = par[k][bounds[k]];
-        // Kontaktpunkter (13 st för de mittersta 12 tänderna) på bågen.
-        // Tandbredden mäts som båglängd längs en Catmull-Rom-spline genom
-        // kontaktpunkterna — från tandens mest distala till mest mesiala yta,
-        // följandes den verkliga bågformen (ellips, parabel eller oregelbunden),
-        // inte som rak linje eller ellipsbåge.
-        double[][] cp = new double[13][2];
+        // Varje tand mäts för sig: från mest distala till mest mesiala ytan
+        // längs tandens egen kontur. Kontaktpunkten lokaliseras som den
+        // mörkaste fåran; mellan kontaktpunkterna följer mätlinjen den
+        // ljusaste vägen över tandkronan (DP över radiell position), så
+        // linjen anpassar sig efter bågen och varje tands läge — ingen ellips.
+        double[][] cp = new double[13][2]; double[] cpS = new double[13];
         for (int i = 0; i < 13; i++) {
-            double t = Math.toRadians(t0 + bounds[i+1] * dt);
-            cp[i][0] = cx + rx * 0.86 * Math.cos(t);
-            cp[i][1] = cy + ry * 0.86 * Math.sin(t);
+            double tDeg = t0 + bounds[i+1] * dt;
+            double bestDark = -1, bestS = 0.86;
+            for (double ss = 0.70; ss <= 1.001; ss += 0.02) {
+                double t = Math.toRadians(tDeg);
+                int x = (int)Math.round(cx + rx*ss*Math.cos(t));
+                int y = (int)Math.round(cy + ry*ss*Math.sin(t));
+                if (x < 7 || x >= w-7 || y < 7 || y >= h-7) continue;
+                double blur = (integ[(y+7)*(w+1)+x+7] - integ[(y-6)*(w+1)+x+7]
+                             - integ[(y+7)*(w+1)+x-6] + integ[(y-6)*(w+1)+x-6]) / 169.0;
+                double dark = Math.max(0, blur - gray[y*w+x]);
+                if (dark > bestDark) { bestDark = dark; bestS = ss; }
+            }
+            cpS[i] = bestS;
+            double t = Math.toRadians(tDeg);
+            cp[i][0] = cx + rx*bestS*Math.cos(t);
+            cp[i][1] = cy + ry*bestS*Math.sin(t);
         }
+        int SEG = 24, NS = 17;
+        double[] sVals = new double[NS];
+        for (int i = 0; i < NS; i++) sVals[i] = 0.68 + i * 0.02;
         for (int tooth = 0; tooth < 12; tooth++) {
-            double[] p0 = cp[Math.max(0, tooth-1)], p1 = cp[tooth],
-                     p2 = cp[tooth+1], p3 = cp[Math.min(12, tooth+2)];
-            int SEG = 24; float[][] line = new float[SEG+1][2];
+            double tA = t0 + bounds[tooth+1] * dt, tB = t0 + bounds[tooth+2] * dt;
+            double[][] dp2 = new double[SEG+1][NS]; int[][] par2 = new int[SEG+1][NS];
+            for (int si = 0; si < NS; si++) dp2[0][si] = -Math.abs(sVals[si]-cpS[tooth]) * 400;
+            for (int i = 1; i <= SEG; i++) {
+                double tDeg = tA + (tB - tA) * i / SEG;
+                double t = Math.toRadians(tDeg);
+                for (int si = 0; si < NS; si++) {
+                    int x = (int)Math.round(cx + rx*sVals[si]*Math.cos(t));
+                    int y = (int)Math.round(cy + ry*sVals[si]*Math.sin(t));
+                    double bright = (x>=0&&x<w&&y>=0&&y<h) ? gray[y*w+x] : 0;
+                    double best = -1e18; int bj = 0;
+                    for (int sj = 0; sj < NS; sj++) {
+                        double sc2 = dp2[i-1][sj] - Math.abs(sVals[si]-sVals[sj]) * 300;
+                        if (sc2 > best) { best = sc2; bj = sj; }
+                    }
+                    dp2[i][si] = best + bright * 0.6; par2[i][si] = bj;
+                }
+            }
+            int si = 0; double bestEnd2 = -1e18;
+            for (int k = 0; k < NS; k++) {
+                double v = dp2[SEG][k] - Math.abs(sVals[k]-cpS[tooth+1]) * 400;
+                if (v > bestEnd2) { bestEnd2 = v; si = k; }
+            }
+            int[] pathS = new int[SEG+1]; pathS[SEG] = si;
+            for (int i = SEG; i >= 1; i--) { si = par2[i][si]; pathS[i-1] = si; }
+            float[][] line = new float[SEG+1][2];
             double len = 0, lx = 0, ly = 0;
-            for (int k = 0; k <= SEG; k++) {
-                double u = (double) k / SEG, u2 = u*u, u3 = u2*u;
-                double x = 0.5*((2*p1[0]) + (-p0[0]+p2[0])*u
-                    + (2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*u2 + (-p0[0]+3*p1[0]-3*p2[0]+p3[0])*u3);
-                double y = 0.5*((2*p1[1]) + (-p0[1]+p2[1])*u
-                    + (2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*u2 + (-p0[1]+3*p1[1]-3*p2[1]+p3[1])*u3);
-                if (k > 0) len += Math.hypot(x-lx, y-ly);
+            for (int i = 0; i <= SEG; i++) {
+                double t = Math.toRadians(tA + (tB - tA) * i / SEG);
+                double x = cx + rx*sVals[pathS[i]]*Math.cos(t);
+                double y = cy + ry*sVals[pathS[i]]*Math.sin(t);
+                if (i == 0) { x = cp[tooth][0]; y = cp[tooth][1]; }
+                if (i == SEG) { x = cp[tooth+1][0]; y = cp[tooth+1][1]; }
+                if (i > 0) len += Math.hypot(x-lx, y-ly);
                 lx = x; ly = y;
-                line[k][0] = (float)(x / sc / src.getWidth());
-                line[k][1] = (float)(y / sc / src.getHeight());
+                line[i][0] = (float)(x / sc / src.getWidth());
+                line[i][1] = (float)(y / sc / src.getHeight());
             }
             j.px[tooth] = len / sc;
             j.arc[tooth] = line;

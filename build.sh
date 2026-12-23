@@ -19,5 +19,5 @@ if [ ! -f app/debug.keystore ]; then
     -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Bolton Analys,O=Wiklund,C=SE" >/dev/null 2>&1
 fi
 $BT/apksigner sign --ks app/debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out BoltonAnalys-1.7.apk app/build/aligned.apk
-$BT/apksigner verify BoltonAnalys-1.7.apk && echo "APK OK: $(du -h BoltonAnalys-1.7.apk | cut -f1)"
+  --out BoltonAnalys-1.8.apk app/build/aligned.apk
+$BT/apksigner verify BoltonAnalys-1.8.apk && echo "APK OK: $(du -h BoltonAnalys-1.8.apk | cut -f1)"

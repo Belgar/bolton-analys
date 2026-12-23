@@ -30,6 +30,12 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.8** — orientering avgörs av stativet/bågens öppning (övermätningen
+  blev felvänd), käkigenkänning via gommens fyllnad (massiv mitt = överkäke,
+  ihålig = underkäke), varje tands mätlinje följer tandkronans ljusaste väg
+  mellan kontaktfårorna i stället för en ellips, och fårevidens väger tyngre
+  mot priorproportionerna. Startsidan heter "Bolton analys". Ändrad bredd
+  räknar om summor/kvoter direkt.
 - **1.7** — kvadrantfix för underkäken: med fronten uppåt i bilden ligger
   kvadrant 3 till vänster, så tandserien vänds så kvadrant 4 hamnar på
   bildens högra sida och referensbredderna (41/46) appliceras på rätt
