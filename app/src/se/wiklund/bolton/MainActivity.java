@@ -363,32 +363,22 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
      * Returnerar true om exakt 12 tänder hittades.
      */
     // Förväntade tandbredder (mm) från Prakash & Chitra 2020 (PMC7787516), tabell 1.
-    // Används som prior för att välja bästa segmentering och flagga orimliga bredder.
     static final double[] PRIOR_UPPER = {10.0,6.5,7.2,7.7,6.7,8.7,8.6,6.7,7.7,7.2,6.5,10.0};
     static final double[] PRIOR_LOWER = {11.2,6.9,7.1,6.8,6.0,5.4,5.3,6.1,6.9,7.1,6.9,11.2};
 
+    /**
+     * Automatisk tandmätning, tränad/validerad mot verklig modellbild 2026-12-23.
+     * Enfärgade modeller (3D-print/gips) har inga färggränser mellan tänderna,
+     * så komponentsegmentering fungerar inte. I stället:
+     * 1) modellen segmenteras mot bakgrunden (låg mättnad), stativet skärs bort,
+     * 2) en ellips anpassas till tandbågen,
+     * 3) "fårevidens" (lokal mörkhet) samplas längs bågen — kontaktpunkterna
+     *    mellan tänderna är mörka fåror,
+     * 4) dynamisk programmering väljer 14 tandgränser (7:a till 7:a) som
+     *    maximerar fårevidens och samtidigt följer förväntade tandproportioner
+     *    (Prakash & Chitra 2020). De mittersta 12 är 16–26 resp. 46–36.
+     */
     boolean segmentTeeth(Jaw j) {
-        // Prova flera trösklar/erosioner; välj den segmentering vars breddmönster
-        // bäst matchar förväntade tandproportioner för käken.
-        double[][] variants = {
-            {150,75,0},{140,85,0},{165,65,0},{150,75,1},{140,85,1},{165,65,1},
-            {130,95,1},{150,75,2},{180,55,0},{120,105,2}};
-        double bestScore = -1; double[] bestPx = null; float[][] bestPts = null;
-        for (double[] v : variants) {
-            double score = segmentVariant(j, (int)v[0], (int)v[1], (int)v[2]);
-            if (score > bestScore) {
-                bestScore = score;
-                bestPx = j.px.clone();
-                bestPts = new float[12][];
-                for (int i = 0; i < 12; i++) bestPts[i] = j.pts[i] == null ? null : j.pts[i].clone();
-            }
-        }
-        if (bestScore < 0) return false;
-        j.px = bestPx; j.pts = bestPts;
-        return true;
-    }
-
-    double segmentVariant(Jaw j, int brightThr, int satThr, int erode) {
         Bitmap src = j.image;
         int maxDim = 700;
         float sc = Math.min(1f, (float) maxDim / Math.max(src.getWidth(), src.getHeight()));
@@ -397,141 +387,146 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         Bitmap bmp = Bitmap.createScaledBitmap(src, w, h, true);
         int[] pix = new int[w * h];
         bmp.getPixels(pix, 0, w, 0, 0, w, h);
-
+        double[] gray = new double[w * h];
         boolean[] mask = new boolean[w * h];
-        int n = 0;
         for (int i = 0; i < w * h; i++) {
-            int c = pix[i];
-            int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+            int r = Color.red(pix[i]), g = Color.green(pix[i]), b = Color.blue(pix[i]);
+            gray[i] = (r + g + b) / 3.0;
             int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
-            if (mx > brightThr && mx - mn < satThr) { mask[i] = true; n++; }
+            mask[i] = mx > 110 && mx - mn < 55;
         }
-        if (n < 500) return -1;
-        for (int e = 0; e < erode; e++) { // erosion separerar sammanvuxna tänder
-            boolean[] m2 = new boolean[w * h];
-            for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {
-                int i = y * w + x;
-                m2[i] = mask[i] && mask[i-1] && mask[i+1] && mask[i-w] && mask[i+w];
-            }
-            mask = m2;
-        }
-
-        // Sammanhängande komponenter (iterativ flood fill)
-        int[] label = new int[w * h];
-        java.util.Arrays.fill(label, -1);
-        java.util.List<java.util.List<Integer>> comps = new java.util.ArrayList<>();
+        // Största sammanhängande komponenten = modellen
+        int[] label = new int[w * h]; java.util.Arrays.fill(label, -1);
         int[] stack = new int[w * h];
+        int bestLabel = -1, bestSize = 0, nLab = 0;
         for (int i = 0; i < w * h; i++) {
             if (!mask[i] || label[i] >= 0) continue;
-            java.util.List<Integer> comp = new java.util.ArrayList<>();
-            int sp = 0; stack[sp++] = i; label[i] = comps.size();
+            int sp = 0, size = 0; stack[sp++] = i; label[i] = nLab;
             while (sp > 0) {
-                int cur = stack[--sp];
-                comp.add(cur);
+                int cur = stack[--sp]; size++;
                 int x = cur % w, y = cur / w;
-                int[][] nb = {{x+1,y},{x-1,y},{x,y+1},{x,y-1}};
-                for (int[] q : nb) {
-                    if (q[0] < 0 || q[0] >= w || q[1] < 0 || q[1] >= h) continue;
-                    int ni = q[1] * w + q[0];
-                    if (mask[ni] && label[ni] < 0) { label[ni] = comps.size(); stack[sp++] = ni; }
-                }
+                if (x + 1 < w && mask[cur+1] && label[cur+1] < 0) { label[cur+1] = nLab; stack[sp++] = cur+1; }
+                if (x > 0 && mask[cur-1] && label[cur-1] < 0) { label[cur-1] = nLab; stack[sp++] = cur-1; }
+                if (y + 1 < h && mask[cur+w] && label[cur+w] < 0) { label[cur+w] = nLab; stack[sp++] = cur+w; }
+                if (y > 0 && mask[cur-w] && label[cur-w] < 0) { label[cur-w] = nLab; stack[sp++] = cur-w; }
             }
-            comps.add(comp);
+            if (size > bestSize) { bestSize = size; bestLabel = nLab; }
+            nLab++;
         }
-        // Behåll de 12 största komponenterna (tänderna); småfläckar filtreras bort
-        comps.sort((a, b) -> b.size() - a.size());
-        if (comps.size() < 12) return -1;
-        if (comps.get(11).size() < n * 0.01) return -1; // 12:e för liten = ej tand
-        comps = new java.util.ArrayList<>(comps.subList(0, 12));
-
-        double[][] cent = new double[12][2];
-        for (int i = 0; i < 12; i++) {
-            long sx = 0, sy = 0;
-            for (int p : comps.get(i)) { sx += p % w; sy += p / w; }
-            cent[i][0] = (double) sx / comps.get(i).size();
-            cent[i][1] = (double) sy / comps.get(i).size();
+        if (bestSize < 2000) return false;
+        for (int i = 0; i < w * h; i++) mask[i] = label[i] == bestLabel;
+        // Skär bort stativ: rader under bredaste raden där bredden faller <55 %
+        int[] rowW = new int[h]; int maxRowW = 0, yMaxRow = 0;
+        for (int y = 0; y < h; y++) { for (int x = 0; x < w; x++) if (mask[y*w+x]) rowW[y]++;
+            if (rowW[y] > maxRowW) { maxRowW = rowW[y]; yMaxRow = y; } }
+        int cut = h;
+        for (int y = yMaxRow; y < h; y++) if (rowW[y] < 0.55 * maxRowW) { cut = y; break; }
+        for (int y = cut; y < h; y++) for (int x = 0; x < w; x++) mask[y*w+x] = false;
+        int x0 = w, x1 = 0, y0 = h, y1 = 0;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (mask[y*w+x]) {
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
         }
-        // Algebraisk cirkelanpassning till centroiderna (minsta kvadrat)
-        double[][] A = new double[3][3]; double[] bv = new double[3];
-        for (int i = 0; i < 12; i++) {
-            double[] row = {2 * cent[i][0], 2 * cent[i][1], 1};
-            double rhs = cent[i][0]*cent[i][0] + cent[i][1]*cent[i][1];
-            for (int a = 0; a < 3; a++) {
-                bv[a] += row[a] * rhs;
-                for (int b = 0; b < 3; b++) A[a][b] += row[a] * row[b];
-            }
-        }
-        double[] sol = solve3(A, bv);
-        if (sol == null) return -1;
-        double cx = sol[0], cy = sol[1];
-        double R = Math.sqrt(Math.max(1, sol[2] + cx*cx + cy*cy));
-
-        // Sortera tänderna vinkelmässigt och rotera så att serien börjar
-        // efter det största vinkelgapet (tandbågens öppning = vid molarerna)
-        Integer[] order = new Integer[12];
-        for (int i = 0; i < 12; i++) order[i] = i;
-        java.util.Arrays.sort(order, (a, b) -> Double.compare(
-            Math.atan2(cent[a][1]-cy, cent[a][0]-cx),
-            Math.atan2(cent[b][1]-cy, cent[b][0]-cx)));
-        int gapIdx = 0; double gapMax = -1;
-        for (int i = 0; i < 12; i++) {
-            double a1 = Math.atan2(cent[order[i]][1]-cy, cent[order[i]][0]-cx);
-            double a2 = Math.atan2(cent[order[(i+1)%12]][1]-cy, cent[order[(i+1)%12]][0]-cx);
-            double gap = a2 - a1; if (gap < 0) gap += 2 * Math.PI;
-            if (gap > gapMax) { gapMax = gap; gapIdx = i; }
-        }
-        for (int t = 0; t < 12; t++) {
-            int ci = order[(gapIdx + 1 + t) % 12];
-            double ca = Math.atan2(cent[ci][1]-cy, cent[ci][0]-cx);
-            double aMin = 1e9, aMax = -1e9;
-            for (int p : comps.get(ci)) {
-                double a = Math.atan2(p / w - cy, p % w - cx);
-                double d = a - ca;
-                while (d > Math.PI) d -= 2 * Math.PI;
-                while (d < -Math.PI) d += 2 * Math.PI;
-                aMin = Math.min(aMin, d); aMax = Math.max(aMax, d);
-            }
-            j.px[t] = (aMax - aMin) * R / sc; // båglängd i originalbildens pixlar
-            double a1 = ca + aMin, a2 = ca + aMax;
-            j.pts[t] = new float[]{
-                (float) ((cx + R * Math.cos(a1)) / sc / src.getWidth()),
-                (float) ((cy + R * Math.sin(a1)) / sc / src.getHeight()),
-                (float) ((cx + R * Math.cos(a2)) / sc / src.getWidth()),
-                (float) ((cy + R * Math.sin(a2)) / sc / src.getHeight())};
-        }
-        // Poäng: hur väl breddmönstret (normaliserat) matchar käkens prior.
-        // Båda orienteringarna provas (16->26 eller speglat).
-        double[] prior = j.upper ? PRIOR_UPPER : PRIOR_LOWER;
-        double best = -1;
+        if (x1 - x0 < 80 || y1 - y0 < 80) return false;
+        double cx = (x0 + x1) / 2.0, rx = (x1 - x0) / 2.0;
+        // Fronten antas uppåt i bilden för överkäke, nedåt för underkäke;
+        // båda orienteringarna provas och bästa fårevidens vinner.
+        double bestScore = -1e18; double[] bestPx = null; float[][] bestPts = null;
         for (int flip = 0; flip < 2; flip++) {
-            double err = 0, ps = 0, xs = 0;
-            for (int i = 0; i < 12; i++) { ps += prior[i]; xs += j.px[flip == 0 ? i : 11 - i]; }
-            if (xs <= 0) continue;
-            for (int i = 0; i < 12; i++) {
-                double expected = prior[i] / ps, actual = j.px[flip == 0 ? i : 11 - i] / xs;
-                err += Math.abs(expected - actual) / expected;
+            boolean frontUp = (j.upper != (flip == 1));
+            double cy = frontUp ? y0 + (y1 - y0) * 0.62 : y1 - (y1 - y0) * 0.62;
+            double ry = Math.abs(cy - (frontUp ? y0 : y1));
+            double[] res = dpArch(j, gray, w, h, cx, cy, rx, ry, frontUp, sc, src);
+            if (res != null && res[0] > bestScore) {
+                bestScore = res[0]; bestPx = j.px.clone();
+                bestPts = new float[12][];
+                for (int i = 0; i < 12; i++) bestPts[i] = j.pts[i] == null ? null : j.pts[i].clone();
             }
-            best = Math.max(best, 1.0 / (1.0 + err));
         }
-        return best;
+        if (bestPx == null) return false;
+        j.px = bestPx; j.pts = bestPts;
+        return true;
     }
 
-    double[] solve3(double[][] A, double[] b) {
-        double[][] m = new double[3][4];
-        for (int i = 0; i < 3; i++) { System.arraycopy(A[i], 0, m[i], 0, 3); m[i][3] = b[i]; }
-        for (int col = 0; col < 3; col++) {
-            int piv = col;
-            for (int r = col + 1; r < 3; r++)
-                if (Math.abs(m[r][col]) > Math.abs(m[piv][col])) piv = r;
-            if (Math.abs(m[piv][col]) < 1e-9) return null;
-            double[] tmp = m[col]; m[col] = m[piv]; m[piv] = tmp;
-            for (int r = 0; r < 3; r++) {
-                if (r == col) continue;
-                double f = m[r][col] / m[col][col];
-                for (int k = col; k < 4; k++) m[r][k] -= f * m[col][k];
+    // DP längs tandbågen. Returnerar {poäng} och fyller j.px/j.pts, eller null.
+    double[] dpArch(Jaw j, double[] gray, int w, int h, double cx, double cy,
+                    double rx, double ry, boolean frontUp, float sc, Bitmap src) {
+        // Lokal mörkhet via integralbild (boxblur radie 6)
+        double[] integ = new double[(w+1)*(h+1)];
+        for (int y = 0; y < h; y++) { double rs = 0;
+            for (int x = 0; x < w; x++) { rs += gray[y*w+x];
+                integ[(y+1)*(w+1)+x+1] = integ[y*(w+1)+x+1] + rs; } }
+        // Vinkelparameter t: fronten vid -90° (upp) resp. +90° (ned)
+        double tFront = frontUp ? -90 : 90;
+        int N = 501; double t0 = tFront - 125, dt = 0.5;
+        double[] ev = new double[N];
+        for (int i = 0; i < N; i++) {
+            double t = Math.toRadians(t0 + i * dt), sum = 0; int m = 0;
+            for (double s = 0.76; s <= 0.97; s += 0.04) {
+                int x = (int) Math.round(cx + rx * s * Math.cos(t));
+                int y = (int) Math.round(cy + ry * s * Math.sin(t));
+                if (x < 7 || x >= w-7 || y < 7 || y >= h-7) continue;
+                double blur = (integ[(y+7)*(w+1)+x+7] - integ[(y-6)*(w+1)+x+7]
+                             - integ[(y+7)*(w+1)+x-6] + integ[(y-6)*(w+1)+x-6]) / 169.0;
+                sum += Math.max(0, blur - gray[y*w+x]); m++;
+            }
+            ev[i] = m > 0 ? sum / m : 0;
+        }
+        // Utjämna evidensen
+        double[] evs = new double[N];
+        for (int i = 0; i < N; i++) { double s = 0; int m = 0;
+            for (int k = -2; k <= 2; k++) { int ii = i+k; if (ii<0||ii>=N) continue; s += ev[ii]; m++; }
+            evs[i] = s / m; }
+        // Prior för 14 tänder (7:a till 7:a)
+        double[] base = j.upper ? PRIOR_UPPER : PRIOR_LOWER;
+        double[] prior = new double[14];
+        prior[0] = prior[13] = 10.5;
+        System.arraycopy(base, 0, prior, 1, 12);
+        double ps = 0; for (double v : prior) ps += v;
+        for (int i = 0; i < 14; i++) prior[i] /= ps;
+        double lam = 260.0;
+        double[][] dp = new double[15][N]; int[][] par = new int[15][N];
+        for (int k = 0; k < 15; k++) java.util.Arrays.fill(dp[k], -1e18);
+        java.util.Arrays.fill(dp[0], 0);
+        for (int k = 1; k <= 14; k++) {
+            double exp = prior[k-1] * 560;
+            for (int i = 0; i < N; i++) {
+                int lo = Math.max(0, (int)(i - exp * 1.9));
+                int hi = Math.max(lo, (int)(i - exp * 0.45));
+                double best = -1e18; int bj = lo;
+                for (int jj = lo; jj < hi; jj++) {
+                    if (dp[k-1][jj] <= -1e17) continue;
+                    double width = i - jj;
+                    double score = dp[k-1][jj] - lam * Math.pow((width - exp) / exp, 2)
+                                 + (k > 1 ? evs[jj] * 3 : 0);
+                    if (score > best) { best = score; bj = jj; }
+                }
+                dp[k][i] = best; par[k][i] = bj;
             }
         }
-        return new double[]{m[0][3]/m[0][0], m[1][3]/m[1][1], m[2][3]/m[2][2]};
+        int end = (int)(N * 0.8); double bestEnd = -1e18;
+        for (int i = end; i < N; i++) if (dp[14][i] > bestEnd) { bestEnd = dp[14][i]; end = i; }
+        if (bestEnd <= -1e17) return null;
+        int[] bounds = new int[15]; bounds[14] = end;
+        for (int k = 14; k >= 1; k--) bounds[k-1] = par[k][bounds[k]];
+        // Båglängd per tand (mittersta 12) längs ellipsen vid s=0,86
+        for (int tooth = 0; tooth < 12; tooth++) {
+            int a = bounds[tooth+1], b = bounds[tooth+2];
+            double len = 0; double pxPrev = 0, pyPrev = 0;
+            for (int i = a; i <= b; i++) {
+                double t = Math.toRadians(t0 + i * dt);
+                double x = cx + rx * 0.86 * Math.cos(t), y = cy + ry * 0.86 * Math.sin(t);
+                if (i > a) len += Math.hypot(x - pxPrev, y - pyPrev);
+                pxPrev = x; pyPrev = y;
+            }
+            j.px[tooth] = len / sc;
+            double ta = Math.toRadians(t0 + a * dt), tb = Math.toRadians(t0 + b * dt);
+            j.pts[tooth] = new float[]{
+                (float)((cx + rx*0.86*Math.cos(ta)) / sc / src.getWidth()),
+                (float)((cy + ry*0.86*Math.sin(ta)) / sc / src.getHeight()),
+                (float)((cx + rx*0.86*Math.cos(tb)) / sc / src.getWidth()),
+                (float)((cy + ry*0.86*Math.sin(tb)) / sc / src.getHeight())};
+        }
+        return new double[]{bestEnd};
     }
 
     void autoMeasure() {
@@ -576,6 +571,8 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
     void showInterim(Jaw j) {
         root.removeAllViews();
         root.addView(tv(j.name() + " uppmätt ✓", 22, true));
+        root.addView(tv("Granska att linjerna ligger på tandgränserna:", 14, false));
+        root.addView(new MeasureView(this, j, false));
         root.addView(archTable(j));
         Jaw other = j.upper ? lower : upper;
         root.addView(tv("Bolton-kvoterna beräknas när " + other.name().toLowerCase() + " också är uppmätt.", 15, false));
@@ -598,7 +595,9 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
         double antRatio = antL / antU * 100.0;
         double totRatio = totL / totU * 100.0;
 
+        root.addView(new MeasureView(this, upper, false));
         root.addView(archTable(upper));
+        root.addView(new MeasureView(this, lower, false));
         root.addView(archTable(lower));
         root.addView(ratioCard("Anterior kvot (3–3)", antL, antU, antRatio, 77.2, 1.65));
         root.addView(ratioCard("Total kvot (6–6)", totL, totU, totRatio, 91.3, 1.91));

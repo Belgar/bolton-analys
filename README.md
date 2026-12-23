@@ -30,6 +30,13 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.4** — omgjord tanddetektion efter test på verklig 3D-printad modell:
+  enfärgade modeller har inga färggränser mellan tänderna, så i stället
+  segmenteras modellen mot bakgrunden, stativet skärs bort, en ellips
+  anpassas till tandbågen och dynamisk programmering väljer tandgränserna
+  (7:a till 7:a, mittersta 12 används) efter mörka kontaktfåror längs bågen
+  + förväntade tandproportioner. Resultatsidan visar bilden med gränslinjer
+  för granskning. Validerad på Magnus modellbild 2026-12-23.
 - **1.3** — bättre automatisk tandmätning: tio segmenteringsvarianter
   (trösklar/erosion) provas och den vars breddmönster bäst matchar förväntade
   tandproportioner ur Prakash & Chitra 2020 (PMC7787516) väljs; orimliga
