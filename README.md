@@ -30,6 +30,11 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.9** — tandbredden mäts som rak linje mellan distal- och mesialpunkten
+  (tanden som rektangel/parallellogram, sträckan mellan sidorna) och ritas
+  som rak färgad linje per tand. Bilden vänds automatiskt så överkäkens
+  fronttänder hamnar uppåt och underkäkens incisiver nedåt (alla fyra
+  rotationer provas mot tanddetektionen).
 - **1.8** — orientering avgörs av stativet/bågens öppning (övermätningen
   blev felvänd), käkigenkänning via gommens fyllnad (massiv mitt = överkäke,
   ihålig = underkäke), varje tands mätlinje följer tandkronans ljusaste väg

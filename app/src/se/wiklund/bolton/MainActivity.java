@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
         float[][] pts = new float[12][4]; // x1,y1,x2,y2 i bildkoordinater (0..1)
         float[][][] arc = new float[12][][]; // mätlinje per tand (distal->mesial) längs tandytan
         double[] overrideMm = new double[12]; // manuellt ändrad bredd, 0 = automatisk
+        boolean frontUp = true; double segScore = -1e18;
         double refIncisorMm = 0;     // känd bredd framtand (11 resp. 41)
         double refMolarMm = 0;       // känd bredd 6:a (16 resp. 46)
         boolean done = false;
@@ -217,8 +218,10 @@ public class MainActivity extends Activity {
             return;
         }
         boolean isUpper = pendingKnown ? pendingUpper : guessUpperJaw(bmp);
-        Jaw j = isUpper ? upper : lower;
-        // ny bild = börja om mätningen för den käken
+        // Vänd bilden så fronttänderna hamnar uppåt för överkäken och
+        // incisiverna nedåt för underkäken. Alla fyra rotationer provas;
+        // den med rätt frontriktning och bäst tanddetektion väljs.
+        bmp = orientImage(bmp, isUpper);
         Jaw fresh = new Jaw(isUpper);
         fresh.image = bmp;
         if (isUpper) upper = fresh; else lower = fresh;
@@ -232,6 +235,25 @@ public class MainActivity extends Activity {
      * fronttänderna nedåt. Vi jämför ljusa tandpixlars tyngdpunkt i övre
      * respektive nedre halvan. Gissningen ska alltid bekräftas av användaren.
      */
+    Bitmap orientImage(Bitmap bmp, boolean isUpper) {
+        Bitmap best = bmp; double bestScore = -1e18;
+        for (int rot = 0; rot < 4; rot++) {
+            Bitmap r = bmp;
+            if (rot > 0) {
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.postRotate(rot * 90);
+                r = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            }
+            Jaw probe = new Jaw(isUpper); probe.image = r;
+            boolean ok = false;
+            try { ok = segmentTeeth(probe); } catch (Exception e) { }
+            if (ok && probe.frontUp == isUpper && probe.segScore > bestScore) {
+                bestScore = probe.segScore; best = r;
+            }
+        }
+        return best;
+    }
+
     boolean guessUpperJaw(Bitmap bmp) {
         // Överkäke: gommen fyller bågens insida (modellen är massiv i mitten).
         // Underkäke: insidan är ihålig (bakgrund syns innanför tandbågen).
@@ -461,6 +483,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
                 bestArc = j.arc;
             }
         }
+        j.frontUp = frontUp; j.segScore = bestScore;
         if (bestPx == null) return false;
         j.px = bestPx; j.pts = bestPts; j.arc = bestArc;
         return true;
@@ -590,10 +613,15 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
                 if (i == SEG) { x = cp[tooth+1][0]; y = cp[tooth+1][1]; }
                 if (i > 0) len += Math.hypot(x-lx, y-ly);
                 lx = x; ly = y;
-                line[i][0] = (float)(x / sc / src.getWidth());
-                line[i][1] = (float)(y / sc / src.getHeight());
+                double fx = cp[tooth][0] + (cp[tooth+1][0]-cp[tooth][0]) * i / SEG;
+                double fy = cp[tooth][1] + (cp[tooth+1][1]-cp[tooth][1]) * i / SEG;
+                line[i][0] = (float)(fx / sc / src.getWidth());
+                line[i][1] = (float)(fy / sc / src.getHeight());
             }
-            j.px[tooth] = len / sc;
+            // Rak linje mellan distal- och mesialpunkten (tanden som
+            // rektangel/parallellogram: sträckan mellan sidorna, ej hörnen)
+            j.px[tooth] = Math.hypot(cp[tooth+1][0]-cp[tooth][0],
+                                     cp[tooth+1][1]-cp[tooth][1]) / sc;
             j.arc[tooth] = line;
             j.pts[tooth] = new float[]{line[0][0], line[0][1], line[SEG][0], line[SEG][1]};
         }
