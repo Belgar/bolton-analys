@@ -1,0 +1,493 @@
+package se.wiklund.bolton;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Locale;
+
+/**
+ * Bolton Analys 1.0
+ * Mät tandbredder på ocklusala foton av tandbågar/modeller och beräkna
+ * Boltons anteriora kvot (77,2 ± 1,65) och totala kvot (91,3 ± 1,91).
+ *
+ * Kalibrering: användaren anger verklig bredd (mm) för en framtand och en
+ * första molar (6:a) i respektive käke. Skalan (mm/pixel) interpoleras
+ * längs tandbågen mellan dessa två referenser för att kompensera för
+ * perspektivförvrängning mellan front och sidopartier.
+ */
+public class MainActivity extends Activity {
+
+    // ---------- Datamodell ----------
+    static class Jaw {
+        boolean upper;
+        Bitmap image;
+        int[] teeth;                 // FDI i mätordning
+        double[] px = new double[12]; // uppmätt pixelbredd per tand, 0 = ej mätt
+        float[][] pts = new float[12][4]; // x1,y1,x2,y2 i bildkoordinater (0..1)
+        double refIncisorMm = 0;     // känd bredd framtand (11 resp. 41)
+        double refMolarMm = 0;       // känd bredd 6:a (16 resp. 46)
+        boolean done = false;
+        Jaw(boolean upper) {
+            this.upper = upper;
+            teeth = upper ? new int[]{16,15,14,13,12,11,21,22,23,24,25,26}
+                          : new int[]{46,45,44,43,42,41,31,32,33,34,35,36};
+        }
+        String name() { return upper ? "Överkäke" : "Underkäke"; }
+        int idxOf(int fdi) { for (int i=0;i<12;i++) if (teeth[i]==fdi) return i; return -1; }
+        /** Skala mm/px för tand i, interpolerad mellan 6:a (i=0) och framtand (i=5). */
+        double scaleAt(int i) {
+            double sMolar = refMolarMm / px[0];
+            double sInc = refIncisorMm / px[5];
+            // avstånd längs bågen från närmaste 6:a: 0..5, sedan speglat
+            int d = i <= 5 ? i : 11 - i;          // 0 vid 6:a, 5 vid mittlinjen
+            double t = d / 5.0;
+            return sMolar + (sInc - sMolar) * t;
+        }
+        double widthMm(int i) {
+            if (i == 0) return refMolarMm;
+            if (i == 5) return refIncisorMm;
+            return px[i] * scaleAt(i);
+        }
+        double sumAnterior() { double s=0; for (int i=3;i<=8;i++) s+=widthMm(i); return s; }
+        double sumTotal() { double s=0; for (int i=0;i<12;i++) s+=widthMm(i); return s; }
+        boolean complete() {
+            if (refIncisorMm<=0 || refMolarMm<=0) return false;
+            for (int i=0;i<12;i++) if (px[i]<=0) return false;
+            return true;
+        }
+    }
+
+    Jaw upper = new Jaw(true), lower = new Jaw(false);
+    Jaw current;            // käke som mäts
+    int measureIdx = 0;     // aktuell tand i mätordningen
+    float tapX = -1, tapY = -1; // första tryckpunkten (0..1)
+
+    LinearLayout root;
+    TextView title, status;
+    MeasureView measureView;
+    EditText refIncField, refMolarField;
+
+    static final int REQ_CAMERA = 1, REQ_GALLERY = 2;
+    boolean pendingUpper;   // vilken käke bilden ska till (om känd i förväg)
+    boolean pendingKnown;   // false = appen gissar käke automatiskt
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        ScrollView sv = new ScrollView(this);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(28), dp(16), dp(16));
+        sv.addView(root);
+        setContentView(sv);
+        showHome();
+    }
+
+    int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
+
+    TextView tv(String s, int size, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(size);
+        t.setTextColor(Color.rgb(20,30,35));
+        if (bold) t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        t.setPadding(0, dp(4), 0, dp(4));
+        return t;
+    }
+    Button btn(String s, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(16);
+        b.setMinHeight(dp(52));
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(0, dp(4), 0, dp(4));
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    // ---------- Hemskärm ----------
+    void showHome() {
+        root.removeAllViews();
+        root.addView(tv("Bolton Analys", 26, true));
+        root.addView(tv("Fotografera eller ladda upp en bild av tandbågen/modellen från ocklusalplanet. "
+            + "Appen gissar vilken käke det är, du bekräftar, anger verklig bredd på en framtand och en 6:a, "
+            + "och markerar sedan varje tands mesial- och distalyta med två tryck.", 15, false));
+
+        root.addView(jawCard(upper));
+        root.addView(jawCard(lower));
+
+        root.addView(btn("📷  Ta bild (appen känner igen käken)", v -> startImage(true, false)));
+        root.addView(btn("🖼  Ladda upp bild (appen känner igen käken)", v -> startImage(false, false)));
+
+        if (upper.complete() && lower.complete()) {
+            root.addView(btn("Visa Bolton-resultat", v -> showResult()));
+        } else {
+            root.addView(tv("Resultatet visas när båda käkarna är uppmätta.", 14, false));
+        }
+        root.addView(tv("Version " + versionName() + " · All beräkning sker lokalt på telefonen. "
+            + "Resultatet är ett hjälpmedel och ersätter inte klinisk bedömning.", 12, false));
+    }
+
+    View jawCard(Jaw j) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackgroundColor(Color.rgb(232,244,245));
+        c.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
+        p.setMargins(0, dp(6), 0, dp(6)); c.setLayoutParams(p);
+        String st = j.complete() ? "✓ Uppmätt — anterior summa " + fmt(j.sumAnterior())
+                + " mm, total " + fmt(j.sumTotal()) + " mm"
+            : (j.image != null ? "Bild finns, mätning ej klar" : "Ingen bild ännu");
+        c.addView(tv(j.name(), 18, true));
+        c.addView(tv(st, 14, false));
+        LinearLayout row = new LinearLayout(this);
+        Button cam = btn("Ta bild", v -> { pendingUpper = j.upper; startImage(true, true); });
+        Button gal = btn("Ladda upp", v -> { pendingUpper = j.upper; startImage(false, true); });
+        cam.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        gal.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(cam); row.addView(gal);
+        c.addView(row);
+        if (j.image != null && !j.complete())
+            c.addView(btn("Fortsätt mätning", v -> showMeasure(j)));
+        return c;
+    }
+
+    String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
+        catch (Exception e) { return "1.0"; }
+    }
+    String fmt(double v) { return String.format(Locale.forLanguageTag("sv-SE"), "%.1f", v); }
+    String fmt2(double v) { return String.format(Locale.forLanguageTag("sv-SE"), "%.2f", v); }
+
+    // ---------- Bildhämtning ----------
+    void startImage(boolean camera, boolean knownJaw) {
+        pendingKnown = knownJaw;
+        if (camera) {
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            if (i.resolveActivity(getPackageManager()) != null) startActivityForResult(i, REQ_CAMERA);
+            else Toast.makeText(this, "Ingen kameraapp hittades", Toast.LENGTH_LONG).show();
+        } else {
+            Intent i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            i.setType("image/*");
+            startActivityForResult(i, REQ_GALLERY);
+        }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null) return;
+        Bitmap bmp = null;
+        try {
+            if (req == REQ_CAMERA && data.getExtras() != null)
+                bmp = (Bitmap) data.getExtras().get("data");
+            else if (req == REQ_GALLERY && data.getData() != null) {
+                InputStream in = getContentResolver().openInputStream(data.getData());
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 2;
+                bmp = BitmapFactory.decodeStream(in, null, o);
+                if (in != null) in.close();
+            }
+        } catch (Exception e) { /* faller igenom till felmeddelande */ }
+        if (bmp == null) {
+            Toast.makeText(this, "Kunde inte läsa bilden", Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean isUpper = pendingKnown ? pendingUpper : guessUpperJaw(bmp);
+        Jaw j = isUpper ? upper : lower;
+        // ny bild = börja om mätningen för den käken
+        Jaw fresh = new Jaw(isUpper);
+        fresh.image = bmp;
+        if (isUpper) upper = fresh; else lower = fresh;
+        showConfirmJaw(fresh, !pendingKnown);
+    }
+
+    /**
+     * Enkel heuristik för käkigenkänning: på en ocklusal bild av överkäken
+     * omsluter tandbågen gommen (rosa yta) och bågen öppnar sig nedåt i bilden
+     * när fronttänderna är uppåt; underkäkens båge öppnar sig uppåt med
+     * fronttänderna nedåt. Vi jämför ljusa tandpixlars tyngdpunkt i övre
+     * respektive nedre halvan. Gissningen ska alltid bekräftas av användaren.
+     */
+    boolean guessUpperJaw(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int step = Math.max(1, Math.min(w,h)/120);
+        double topBright = 0, botBright = 0, topPink = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int c = bmp.getPixel(x, y);
+                int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+                boolean bright = r > 170 && g > 160 && b > 140;      // tand/emalj
+                boolean pink = r > 130 && r > g + 25 && r > b + 20;  // gom/slemhinna
+                if (bright) { if (y < h/2) topBright++; else botBright++; }
+                if (pink && y < h/2 && x > w/4 && x < 3*w/4) topPink++;
+            }
+        }
+        // Fronttänder (mest emalj i en rad) uppåt + gom i övre mitten => överkäke
+        return topBright >= botBright || topPink > 20;
+    }
+
+    void showConfirmJaw(Jaw j, boolean guessed) {
+        root.removeAllViews();
+        root.addView(tv(guessed ? "Appen tror att detta är: " + j.name()
+                                : "Bild för: " + j.name(), 20, true));
+        if (guessed) root.addView(tv("Kontrollera att det stämmer — byt annars käke nedan.", 14, false));
+        MeasureView mv = new MeasureView(this, j, false);
+        root.addView(mv);
+        root.addView(btn("✓ Det är " + j.name().toLowerCase() + " — fortsätt", v -> showMeasure(j)));
+        Jaw other = j.upper ? lower : upper;
+        root.addView(btn("Det är i stället " + other.name().toLowerCase(), v -> {
+            Jaw fresh = new Jaw(other.upper);
+            fresh.image = j.image;
+            if (other.upper) upper = fresh; else lower = fresh;
+            // rensa den felaktiga käken om den bara hade denna bild
+            if (j.upper) upper = new Jaw(true); else lower = new Jaw(false);
+            showMeasure(fresh);
+        }));
+        root.addView(btn("Avbryt", v -> showHome()));
+    }
+
+    // ---------- Mätning ----------
+    void showMeasure(Jaw j) {
+        current = j;
+        measureIdx = 0;
+        while (measureIdx < 12 && j.px[measureIdx] > 0) measureIdx++;
+        if (measureIdx >= 12) measureIdx = 11;
+        tapX = tapY = -1;
+
+        root.removeAllViews();
+        root.addView(tv("Mät " + j.name().toLowerCase(), 22, true));
+
+        int incFdi = j.upper ? 11 : 41, molFdi = j.upper ? 16 : 46;
+        root.addView(tv("Referensbredder (verklig bredd i mm, mätt med skjutmått på modellen):", 15, true));
+        refIncField = numField("Framtand " + incFdi + " bredd (mm)", j.refIncisorMm);
+        refMolarField = numField("6:a " + molFdi + " bredd (mm)", j.refMolarMm);
+        root.addView(refIncField);
+        root.addView(refMolarField);
+
+        status = tv("", 16, true);
+        root.addView(status);
+        measureView = new MeasureView(this, j, true);
+        root.addView(measureView);
+        root.addView(tv("Tryck på tandens mesialyta och sedan distalyta. Zooma genom att förstora bilden med fingrarna stöds inte i v1 — ta bilden nära tandbågen för bästa precision.", 13, false));
+
+        LinearLayout row = new LinearLayout(this);
+        Button undo = btn("Ångra tand", v -> {
+            if (tapX >= 0) { tapX = tapY = -1; }
+            else if (measureIdx > 0) { measureIdx--; current.px[measureIdx] = 0; }
+            updateStatus(); measureView.invalidate();
+        });
+        Button skip = btn("Hoppa över", v -> {
+            current.px[measureIdx] = 0; tapX = tapY = -1;
+            if (measureIdx < 11) measureIdx++;
+            updateStatus(); measureView.invalidate();
+        });
+        undo.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        skip.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(undo); row.addView(skip);
+        root.addView(row);
+
+        root.addView(btn("Klar med " + j.name().toLowerCase(), v -> finishJaw()));
+        root.addView(btn("Tillbaka utan att spara", v -> showHome()));
+        updateStatus();
+    }
+
+    EditText numField(String hint, double val) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (val > 0) e.setText(String.valueOf(val));
+        e.setTextSize(16);
+        return e;
+    }
+    double parseNum(EditText e) {
+        try { return Double.parseDouble(e.getText().toString().replace(',', '.')); }
+        catch (Exception ex) { return 0; }
+    }
+
+    void updateStatus() {
+        if (status == null || current == null) return;
+        int measured = 0;
+        for (double p : current.px) if (p > 0) measured++;
+        String s = "Tand " + current.teeth[measureIdx] + "  (" + measured + "/12 mätta)";
+        s += tapX >= 0 ? " — tryck på distalsidan" : " — tryck på mesialsidan";
+        status.setText(s);
+    }
+
+    void onMeasureTap(float fx, float fy) {
+        if (current == null) return;
+        if (tapX < 0) { tapX = fx; tapY = fy; }
+        else {
+            double dx = (fx - tapX) * current.image.getWidth();
+            double dy = (fy - tapY) * current.image.getHeight();
+            current.px[measureIdx] = Math.hypot(dx, dy);
+            current.pts[measureIdx] = new float[]{tapX, tapY, fx, fy};
+            tapX = tapY = -1;
+            if (measureIdx < 11) measureIdx++;
+            else Toast.makeText(this, "Alla tänder mätta — tryck Klar", Toast.LENGTH_SHORT).show();
+        }
+        updateStatus();
+        if (measureView != null) measureView.invalidate();
+    }
+
+    void finishJaw() {
+        current.refIncisorMm = parseNum(refIncField);
+        current.refMolarMm = parseNum(refMolarField);
+        if (current.refIncisorMm <= 0 || current.refMolarMm <= 0) {
+            Toast.makeText(this, "Ange referensbredd för framtand och 6:a (mm)", Toast.LENGTH_LONG).show();
+            return;
+        }
+        int missing = 0;
+        for (double p : current.px) if (p <= 0) missing++;
+        if (missing > 0) {
+            Toast.makeText(this, missing + " tänder saknar mätning — Bolton kräver alla 12 (6:a till 6:a)",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        current.done = true;
+        if (upper.complete() && lower.complete()) showResult();
+        else showInterim(current);
+    }
+
+    /** Delresultat för en käke + direkt möjlighet att fota/ladda upp motstående käke. */
+    void showInterim(Jaw j) {
+        root.removeAllViews();
+        root.addView(tv(j.name() + " uppmätt ✓", 22, true));
+        root.addView(tv("Anterior summa (3:a–3:a): " + fmt(j.sumAnterior()) + " mm", 16, false));
+        root.addView(tv("Total summa (6:a–6:a): " + fmt(j.sumTotal()) + " mm", 16, false));
+        root.addView(tv(widthTable(j), 14, false));
+        Jaw other = j.upper ? lower : upper;
+        root.addView(tv("Bolton-kvoterna beräknas när " + other.name().toLowerCase() + " också är uppmätt.", 15, false));
+        root.addView(btn("📷 Ta bild på " + other.name().toLowerCase(), v -> {
+            pendingUpper = other.upper; startImage(true, true);
+        }));
+        root.addView(btn("🖼 Ladda upp bild på " + other.name().toLowerCase(), v -> {
+            pendingUpper = other.upper; startImage(false, true);
+        }));
+        root.addView(btn("Till startsidan", v -> showHome()));
+    }
+
+    // ---------- Resultat ----------
+    void showResult() {
+        root.removeAllViews();
+        root.addView(tv("Bolton-analys — resultat", 24, true));
+
+        double antU = upper.sumAnterior(), antL = lower.sumAnterior();
+        double totU = upper.sumTotal(), totL = lower.sumTotal();
+        double antRatio = antL / antU * 100.0;
+        double totRatio = totL / totU * 100.0;
+
+        root.addView(tv("Anterior kvot (3:a–3:a)", 18, true));
+        root.addView(tv("Överkäke " + fmt(antU) + " mm · Underkäke " + fmt(antL) + " mm", 15, false));
+        root.addView(tv("Kvot " + fmt(antRatio) + " %  (ideal 77,2 ± 1,65 %)", 16, true));
+        root.addView(tv(excessText(antL, antU, 0.772, antRatio, 77.2, 1.65), 15, false));
+
+        root.addView(tv("Total kvot (6:a–6:a)", 18, true));
+        root.addView(tv("Överkäke " + fmt(totU) + " mm · Underkäke " + fmt(totL) + " mm", 15, false));
+        root.addView(tv("Kvot " + fmt(totRatio) + " %  (ideal 91,3 ± 1,91 %)", 16, true));
+        root.addView(tv(excessText(totL, totU, 0.913, totRatio, 91.3, 1.91), 15, false));
+
+        root.addView(tv("Tandbredder (mm)", 18, true));
+        root.addView(tv(widthTable(upper), 14, false));
+        root.addView(tv(widthTable(lower), 14, false));
+
+        root.addView(tv("Tolkning: avvikelse inom ±1 SD är normalt. Överskott i underkäken "
+            + "talar för approximal slipning (IPR) eller extraktion i underkäken alternativt "
+            + "uppbyggnad i överkäken — och tvärtom vid överskott i överkäken. "
+            + "Kontrollera alltid mot klinisk undersökning och modellanalys.", 14, false));
+
+        Jaw missing = !upper.complete() ? upper : (!lower.complete() ? lower : null);
+        if (missing != null)
+            root.addView(btn("📷 Fota/ladda upp " + missing.name().toLowerCase(), v -> showHome()));
+        root.addView(btn("Till startsidan", v -> showHome()));
+        root.addView(btn("Ny patient (rensa allt)", v -> {
+            upper = new Jaw(true); lower = new Jaw(false); showHome();
+        }));
+    }
+
+    String excessText(double mand, double max, double idealRatio,
+                      double ratio, double ideal, double sd) {
+        double sdDev = (ratio - ideal) / sd;
+        double excessMand = mand - max * idealRatio; // >0 = överskott underkäke
+        StringBuilder s = new StringBuilder();
+        s.append("Avvikelse ").append(fmt(sdDev)).append(" SD. ");
+        if (Math.abs(excessMand) < 0.5) s.append("Ingen kliniskt betydelsefull diskrepans.");
+        else if (excessMand > 0) s.append("Överskott i underkäken ≈ ").append(fmt(excessMand)).append(" mm.");
+        else s.append("Överskott i överkäken ≈ ").append(fmt(-excessMand)).append(" mm.");
+        return s.toString();
+    }
+
+    String widthTable(Jaw j) {
+        StringBuilder s = new StringBuilder(j.name()).append(": ");
+        for (int i = 0; i < 12; i++) {
+            s.append(j.teeth[i]).append("=").append(fmt(j.widthMm(i)));
+            if (i < 11) s.append("  ");
+        }
+        return s.toString();
+    }
+
+    // ---------- Bildvy med mätpunkter ----------
+    class MeasureView extends View {
+        Jaw jaw; boolean interactive;
+        Paint line = new Paint(), dot = new Paint(), txt = new Paint();
+        MeasureView(Activity a, Jaw j, boolean interactive) {
+            super(a); this.jaw = j; this.interactive = interactive;
+            line.setColor(Color.rgb(14,124,134)); line.setStrokeWidth(4);
+            dot.setColor(Color.rgb(220,60,60));
+            txt.setColor(Color.WHITE); txt.setTextSize(34);
+            setLayoutParams(new LinearLayout.LayoutParams(-1, dp(380)));
+            setBackgroundColor(Color.DKGRAY);
+        }
+        RectF imgRect() {
+            float vw = getWidth(), vh = getHeight();
+            float iw = jaw.image.getWidth(), ih = jaw.image.getHeight();
+            float scale = Math.min(vw/iw, vh/ih);
+            float w = iw*scale, h = ih*scale;
+            return new RectF((vw-w)/2, (vh-h)/2, (vw+w)/2, (vh+h)/2);
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            if (jaw.image == null) return;
+            RectF r = imgRect();
+            c.drawBitmap(jaw.image, null, r, null);
+            for (int i = 0; i < 12; i++) {
+                if (jaw.px[i] <= 0) continue;
+                float[] p = jaw.pts[i];
+                float x1 = r.left + p[0]*r.width(), y1 = r.top + p[1]*r.height();
+                float x2 = r.left + p[2]*r.width(), y2 = r.top + p[3]*r.height();
+                c.drawLine(x1, y1, x2, y2, line);
+                c.drawCircle(x1, y1, 8, dot); c.drawCircle(x2, y2, 8, dot);
+                c.drawText(String.valueOf(jaw.teeth[i]), (x1+x2)/2 - 18, (y1+y2)/2 - 12, txt);
+            }
+            if (interactive && tapX >= 0)
+                c.drawCircle(r.left + tapX*r.width(), r.top + tapY*r.height(), 10, dot);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (!interactive || e.getAction() != MotionEvent.ACTION_DOWN) return true;
+            RectF r = imgRect();
+            float fx = (e.getX() - r.left) / r.width();
+            float fy = (e.getY() - r.top) / r.height();
+            if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return true;
+            onMeasureTap(fx, fy);
+            return true;
+        }
+    }
+}
