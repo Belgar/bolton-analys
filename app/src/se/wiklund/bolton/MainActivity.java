@@ -840,27 +840,25 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
             int[] colors = {0xFF1565C0,0xFFC62828,0xFFF9A825,0xFF2E7D32,0xFF6A1B9A,0xFF00838F};
             for (int i = 0; i < 12; i++) {
                 if (jaw.px[i] <= 0) continue;
-                Paint lp = new Paint(); lp.setColor(colors[i % colors.length]);
-                lp.setStrokeWidth(7); lp.setStyle(Paint.Style.STROKE);
-                lp.setStrokeCap(Paint.Cap.ROUND); lp.setAntiAlias(true);
+                // Exakt två punkter per tand (distal + mesial) med rak linje
+                // emellan. Linjerna binds inte ihop mellan tänderna: varje
+                // tands linje kortas av vid ändarna så det blir ett avbrott
+                // mot granntanden, och punkterna har tandens egen färg.
                 float[] p = jaw.pts[i];
                 float x1 = r.left + p[0]*r.width(), y1 = r.top + p[1]*r.height();
                 float x2 = r.left + p[2]*r.width(), y2 = r.top + p[3]*r.height();
-                if (jaw.arc[i] != null) {
-                    // Varje tand ritas för sig med avbrott vid kontaktpunkterna —
-                    // ingen sammanhängande båge 16-26, tänderna är oregelbundna
-                    // och mäts/presenteras tand för tand.
-                    android.graphics.Path path = new android.graphics.Path();
-                    int n = jaw.arc[i].length;
-                    int k0 = (int)(n * 0.10), k1 = (int)(n * 0.90);
-                    for (int k = k0; k <= k1; k++) {
-                        float x = r.left + jaw.arc[i][k][0]*r.width();
-                        float y = r.top + jaw.arc[i][k][1]*r.height();
-                        if (k == k0) path.moveTo(x, y); else path.lineTo(x, y);
-                    }
-                    c.drawPath(path, lp);
-                } else c.drawLine(x1, y1, x2, y2, lp);
-                c.drawCircle(x1, y1, 8, dot); c.drawCircle(x2, y2, 8, dot);
+                float gap = 0.12f;
+                float gx1 = x1 + (x2-x1)*gap, gy1 = y1 + (y2-y1)*gap;
+                float gx2 = x2 - (x2-x1)*gap, gy2 = y2 - (y2-y1)*gap;
+                Paint lp = new Paint(); lp.setColor(colors[i % colors.length]);
+                lp.setStrokeWidth(6); lp.setStyle(Paint.Style.STROKE);
+                lp.setStrokeCap(Paint.Cap.ROUND); lp.setAntiAlias(true);
+                c.drawLine(gx1, gy1, gx2, gy2, lp);
+                Paint dp = new Paint(); dp.setColor(colors[i % colors.length]);
+                dp.setAntiAlias(true);
+                c.drawCircle(gx1, gy1, 9, dp); c.drawCircle(gx2, gy2, 9, dp);
+                Paint wp = new Paint(); wp.setColor(Color.WHITE); wp.setAntiAlias(true);
+                c.drawCircle(gx1, gy1, 4, wp); c.drawCircle(gx2, gy2, 4, wp);
                 c.drawText(String.valueOf(jaw.teeth[i]), (x1+x2)/2 - 18, (y1+y2)/2 - 12, txt);
             }
             if (interactive && tapX >= 0)

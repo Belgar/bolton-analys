@@ -30,6 +30,9 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **2.0** — presentation exakt som klinisk annotation: två punkter per tand
+  (distal + mesial) i tandens färg med rak linje emellan, linjerna binds
+  inte ihop mellan tänderna.
 - **1.9** — tandbredden mäts som rak linje mellan distal- och mesialpunkten
   (tanden som rektangel/parallellogram, sträckan mellan sidorna) och ritas
   som rak färgad linje per tand. Bilden vänds automatiskt så överkäkens
