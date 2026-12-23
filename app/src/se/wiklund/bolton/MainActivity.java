@@ -276,7 +276,8 @@ public class MainActivity extends Activity {
         tapX = tapY = -1;
 
         root.removeAllViews();
-        root.addView(tv("Mät " + j.name().toLowerCase(), 22, true));
+        root.addView(tv("Steg 2–3: " + j.name(), 22, true));
+        root.addView(tv("Bilden är uppladdad ✓  Skriv in de kända tandbredderna nedan — appen tar sedan direkt fram bredden på alla tänder (" + (j.upper ? "16–26" : "46–36") + ") från bilden och presenterar Bolton-analysen.", 15, false));
 
         int incFdi = j.upper ? 11 : 41, molFdi = j.upper ? 16 : 46;
         root.addView(tv("Referensbredder (verklig bredd i mm, mätt med skjutmått på modellen):", 15, true));
@@ -284,15 +285,14 @@ public class MainActivity extends Activity {
         refMolarField = numField("6:a " + molFdi + " bredd (mm)", j.refMolarMm);
         root.addView(refIncField);
         root.addView(refMolarField);
-        root.addView(btn("🤖 Mät tänderna automatiskt från bilden", v -> autoMeasure()));
-        root.addView(tv("Automatisk mätning kräver att referensbredderna ovan är ifyllda. "
-            + "Resultatet kan granskas och justeras manuellt efteråt.", 13, false));
+        root.addView(btn("Beräkna tandbredder & Bolton-analys", v -> autoMeasure()));
+root.addView(tv("Referenserna används som skala: framtanden kalibrerar fronten och 6:an kalibrerar sidopartiet, med interpolation längs tandbågen.", 13, false));
 
         status = tv("", 16, true);
         root.addView(status);
         measureView = new MeasureView(this, j, true);
         root.addView(measureView);
-        root.addView(tv("Tryck på tandens mesialyta och sedan distalyta. Zooma genom att förstora bilden med fingrarna stöds inte i v1 — ta bilden nära tandbågen för bästa precision.", 13, false));
+root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mätningen inte hittar 12 tänder kan du markera manuellt: tryck på tandens mesialyta och sedan distalyta, tand för tand.", 13, false));
 
         LinearLayout row = new LinearLayout(this);
         Button undo = btn("Ångra tand", v -> {
@@ -502,11 +502,7 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_LONG).show();
             return;
         }
-        measureIdx = 11; tapX = tapY = -1;
-        updateStatus();
-        if (measureView != null) measureView.invalidate();
-        Toast.makeText(this, "12 tänder uppmätta automatiskt — granska linjerna och tryck Klar, "
-            + "eller markera om en tand manuellt", Toast.LENGTH_LONG).show();
+finishJaw(); // direkt till tandbredder + Bolton-analys
     }
 
     void finishJaw() {

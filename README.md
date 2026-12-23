@@ -30,6 +30,9 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.2** — förenklat flöde i tre steg: (1) ladda upp/ta bild, (2) skriv in kända
+  bredder för framtand (11/41) och 6:a (16/46), (3) appen mäter direkt alla
+  tänder (16–26 respektive 46–36) från bilden och presenterar Bolton-analysen.
 - **1.1** — kameran fixad (paketsynlighet för kameraintent på Android 11+) och
   automatisk tandmätning från bilden: ljusa tandpixlar segmenteras i 12
   komponenter, en cirkel anpassas till tandcentroiderna och varje tands
