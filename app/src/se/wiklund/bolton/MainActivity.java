@@ -362,7 +362,33 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
      * från de kända referensbredderna (framtand + 6:a).
      * Returnerar true om exakt 12 tänder hittades.
      */
+    // Förväntade tandbredder (mm) från Prakash & Chitra 2020 (PMC7787516), tabell 1.
+    // Används som prior för att välja bästa segmentering och flagga orimliga bredder.
+    static final double[] PRIOR_UPPER = {10.0,6.5,7.2,7.7,6.7,8.7,8.6,6.7,7.7,7.2,6.5,10.0};
+    static final double[] PRIOR_LOWER = {11.2,6.9,7.1,6.8,6.0,5.4,5.3,6.1,6.9,7.1,6.9,11.2};
+
     boolean segmentTeeth(Jaw j) {
+        // Prova flera trösklar/erosioner; välj den segmentering vars breddmönster
+        // bäst matchar förväntade tandproportioner för käken.
+        double[][] variants = {
+            {150,75,0},{140,85,0},{165,65,0},{150,75,1},{140,85,1},{165,65,1},
+            {130,95,1},{150,75,2},{180,55,0},{120,105,2}};
+        double bestScore = -1; double[] bestPx = null; float[][] bestPts = null;
+        for (double[] v : variants) {
+            double score = segmentVariant(j, (int)v[0], (int)v[1], (int)v[2]);
+            if (score > bestScore) {
+                bestScore = score;
+                bestPx = j.px.clone();
+                bestPts = new float[12][];
+                for (int i = 0; i < 12; i++) bestPts[i] = j.pts[i] == null ? null : j.pts[i].clone();
+            }
+        }
+        if (bestScore < 0) return false;
+        j.px = bestPx; j.pts = bestPts;
+        return true;
+    }
+
+    double segmentVariant(Jaw j, int brightThr, int satThr, int erode) {
         Bitmap src = j.image;
         int maxDim = 700;
         float sc = Math.min(1f, (float) maxDim / Math.max(src.getWidth(), src.getHeight()));
@@ -378,9 +404,17 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
             int c = pix[i];
             int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
             int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
-            if (mx > 150 && mx - mn < 75) { mask[i] = true; n++; }
+            if (mx > brightThr && mx - mn < satThr) { mask[i] = true; n++; }
         }
-        if (n < 500) return false;
+        if (n < 500) return -1;
+        for (int e = 0; e < erode; e++) { // erosion separerar sammanvuxna tänder
+            boolean[] m2 = new boolean[w * h];
+            for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {
+                int i = y * w + x;
+                m2[i] = mask[i] && mask[i-1] && mask[i+1] && mask[i-w] && mask[i+w];
+            }
+            mask = m2;
+        }
 
         // Sammanhängande komponenter (iterativ flood fill)
         int[] label = new int[w * h];
@@ -406,8 +440,8 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
         }
         // Behåll de 12 största komponenterna (tänderna); småfläckar filtreras bort
         comps.sort((a, b) -> b.size() - a.size());
-        if (comps.size() < 12) return false;
-        if (comps.get(11).size() < n * 0.01) return false; // 12:e för liten = ej tand
+        if (comps.size() < 12) return -1;
+        if (comps.get(11).size() < n * 0.01) return -1; // 12:e för liten = ej tand
         comps = new java.util.ArrayList<>(comps.subList(0, 12));
 
         double[][] cent = new double[12][2];
@@ -428,7 +462,7 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
             }
         }
         double[] sol = solve3(A, bv);
-        if (sol == null) return false;
+        if (sol == null) return -1;
         double cx = sol[0], cy = sol[1];
         double R = Math.sqrt(Math.max(1, sol[2] + cx*cx + cy*cy));
 
@@ -465,7 +499,21 @@ root.addView(tv("Bilden nedan är bara förhandsvisning. Om den automatiska mät
                 (float) ((cx + R * Math.cos(a2)) / sc / src.getWidth()),
                 (float) ((cy + R * Math.sin(a2)) / sc / src.getHeight())};
         }
-        return true;
+        // Poäng: hur väl breddmönstret (normaliserat) matchar käkens prior.
+        // Båda orienteringarna provas (16->26 eller speglat).
+        double[] prior = j.upper ? PRIOR_UPPER : PRIOR_LOWER;
+        double best = -1;
+        for (int flip = 0; flip < 2; flip++) {
+            double err = 0, ps = 0, xs = 0;
+            for (int i = 0; i < 12; i++) { ps += prior[i]; xs += j.px[flip == 0 ? i : 11 - i]; }
+            if (xs <= 0) continue;
+            for (int i = 0; i < 12; i++) {
+                double expected = prior[i] / ps, actual = j.px[flip == 0 ? i : 11 - i] / xs;
+                err += Math.abs(expected - actual) / expected;
+            }
+            best = Math.max(best, 1.0 / (1.0 + err));
+        }
+        return best;
     }
 
     double[] solve3(double[][] A, double[] b) {
@@ -528,9 +576,7 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
     void showInterim(Jaw j) {
         root.removeAllViews();
         root.addView(tv(j.name() + " uppmätt ✓", 22, true));
-        root.addView(tv("Anterior summa (3:a–3:a): " + fmt(j.sumAnterior()) + " mm", 16, false));
-        root.addView(tv("Total summa (6:a–6:a): " + fmt(j.sumTotal()) + " mm", 16, false));
-        root.addView(tv(widthTable(j), 14, false));
+        root.addView(archTable(j));
         Jaw other = j.upper ? lower : upper;
         root.addView(tv("Bolton-kvoterna beräknas när " + other.name().toLowerCase() + " också är uppmätt.", 15, false));
         root.addView(btn("📷 Ta bild på " + other.name().toLowerCase(), v -> {
@@ -552,19 +598,10 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
         double antRatio = antL / antU * 100.0;
         double totRatio = totL / totU * 100.0;
 
-        root.addView(tv("Anterior kvot (3:a–3:a)", 18, true));
-        root.addView(tv("Överkäke " + fmt(antU) + " mm · Underkäke " + fmt(antL) + " mm", 15, false));
-        root.addView(tv("Kvot " + fmt(antRatio) + " %  (ideal 77,2 ± 1,65 %)", 16, true));
-        root.addView(tv(excessText(antL, antU, 0.772, antRatio, 77.2, 1.65), 15, false));
-
-        root.addView(tv("Total kvot (6:a–6:a)", 18, true));
-        root.addView(tv("Överkäke " + fmt(totU) + " mm · Underkäke " + fmt(totL) + " mm", 15, false));
-        root.addView(tv("Kvot " + fmt(totRatio) + " %  (ideal 91,3 ± 1,91 %)", 16, true));
-        root.addView(tv(excessText(totL, totU, 0.913, totRatio, 91.3, 1.91), 15, false));
-
-        root.addView(tv("Tandbredder (mm)", 18, true));
-        root.addView(tv(widthTable(upper), 14, false));
-        root.addView(tv(widthTable(lower), 14, false));
+        root.addView(archTable(upper));
+        root.addView(archTable(lower));
+        root.addView(ratioCard("Anterior kvot (3–3)", antL, antU, antRatio, 77.2, 1.65));
+        root.addView(ratioCard("Total kvot (6–6)", totL, totU, totRatio, 91.3, 1.91));
 
         root.addView(tv("Tolkning: avvikelse inom ±1 SD är normalt. Överskott i underkäken "
             + "talar för approximal slipning (IPR) eller extraktion i underkäken alternativt "
@@ -578,6 +615,51 @@ finishJaw(); // direkt till tandbredder + Bolton-analys
         root.addView(btn("Ny patient (rensa allt)", v -> {
             upper = new Jaw(true); lower = new Jaw(false); showHome();
         }));
+    }
+
+    // Tandbågstabell som på boltonratio.com/tresD: tandnummer över bredd (mm),
+    // med summorna Σ3–3 och Σ6–6. ⚠ = bredd som avviker kraftigt från förväntat mönster.
+    View archTable(Jaw j) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(12, 12, 12, 12);
+        box.setBackgroundColor(0xFFF2F2F2);
+        box.addView(tv(j.name() + " — tandbredder (mm)", 17, true));
+        double[] prior = j.upper ? PRIOR_UPPER : PRIOR_LOWER;
+        double ps = 0; for (double v : prior) ps += v;
+        for (int half = 0; half < 2; half++) {
+            LinearLayout row = new LinearLayout(this);
+            for (int k = 0; k < 6; k++) {
+                int i = half * 6 + k;
+                double expectedShare = prior[i] / ps * j.sumTotal();
+                boolean warn = Math.abs(j.widthMm(i) - expectedShare) > 0.35 * expectedShare;
+                TextView cell = tv(j.teeth[i] + "\n" + fmt(j.widthMm(i)) + (warn ? " ⚠" : ""), 14, k == 5 && half == 0);
+                cell.setGravity(android.view.Gravity.CENTER);
+                cell.setPadding(4, 8, 4, 8);
+                cell.setBackgroundColor(i >= 3 && i <= 8 ? 0xFFDCEBDC : 0xFFFFFFFF);
+                cell.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                row.addView(cell);
+            }
+            box.addView(row);
+        }
+        box.addView(tv("Σ 3–3 (anterior): " + fmt(j.sumAnterior()) + " mm    Σ 6–6 (total): "
+            + fmt(j.sumTotal()) + " mm", 16, true));
+        return box;
+    }
+
+    View ratioCard(String title, double mand, double max, double ratio, double ideal, double sd) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(12, 12, 12, 12);
+        double sdDev = Math.abs((ratio - ideal) / sd);
+        int bg = sdDev <= 1 ? 0xFFDCEBDC : (sdDev <= 2 ? 0xFFFFE8C2 : 0xFFF6D2D2);
+        String label = sdDev <= 1 ? "Inom normen" : (sdDev <= 2 ? "Något utanför" : "Klart utanför");
+        box.setBackgroundColor(bg);
+        box.addView(tv(title + ":  " + fmt(ratio) + " %   (" + label + ")", 19, true));
+        box.addView(tv("Underkäke " + fmt(mand) + " mm · Överkäke " + fmt(max)
+            + " mm · Norm " + fmt(ideal) + " ± " + fmt(sd) + " %", 15, false));
+        box.addView(tv(excessText(mand, max, ideal / 100.0, ratio, ideal, sd), 15, false));
+        return box;
     }
 
     String excessText(double mand, double max, double idealRatio,

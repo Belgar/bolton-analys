@@ -30,6 +30,12 @@ och producerar `BoltonAnalys-<version>.apk` signerad med en lokal debug-nyckel
 
 ## Versioner
 
+- **1.3** — bättre automatisk tandmätning: tio segmenteringsvarianter
+  (trösklar/erosion) provas och den vars breddmönster bäst matchar förväntade
+  tandproportioner ur Prakash & Chitra 2020 (PMC7787516) väljs; orimliga
+  bredder flaggas med ⚠. Presentation som boltonratio.com/tresD Models:
+  tandbågstabell 16–26 / 46–36 med bredd per tand, Σ3–3 och Σ6–6, samt
+  kvotkort färgade grönt/orange/rött efter avvikelse i SD med överskott i mm.
 - **1.2** — förenklat flöde i tre steg: (1) ladda upp/ta bild, (2) skriv in kända
   bredder för framtand (11/41) och 6:a (16/46), (3) appen mäter direkt alla
   tänder (16–26 respektive 46–36) från bilden och presenterar Bolton-analysen.
